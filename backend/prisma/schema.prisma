@@ -1,0 +1,227 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  FAN   @map("fan")
+  ADMIN @map("admin")
+
+  @@map("user_role")
+}
+
+enum MatchStatus {
+  UPCOMING  @map("upcoming")
+  LIVE      @map("live")
+  PAUSED    @map("paused")
+  COMPLETED @map("completed")
+
+  @@map("match_status")
+}
+
+enum CycleStatus {
+  IN_PROGRESS @map("in_progress")
+  COMPLETED   @map("completed")
+  ABANDONED   @map("abandoned")
+
+  @@map("cycle_status")
+}
+
+enum TeamSide {
+  HOME @map("home")
+  AWAY @map("away")
+
+  @@map("team_side")
+}
+
+enum PlayerRole {
+  BATTER       @map("batter")
+  BOWLER       @map("bowler")
+  ALL_ROUNDER  @map("all_rounder")
+  WICKETKEEPER @map("wicketkeeper")
+
+  @@map("player_role")
+}
+
+enum BallExtraType {
+  NONE    @map("none")
+  WIDE    @map("wide")
+  NO_BALL @map("no_ball")
+  BYE     @map("bye")
+  LEG_BYE @map("leg_bye")
+
+  @@map("ball_extra_type")
+}
+
+enum WicketType {
+  BOWLED     @map("bowled")
+  CAUGHT     @map("caught")
+  LBW        @map("lbw")
+  RUN_OUT    @map("run_out")
+  STUMPED    @map("stumped")
+  HIT_WICKET @map("hit_wicket")
+
+  @@map("wicket_type")
+}
+
+enum PredictionStatus {
+  PENDING   @map("pending")
+  CORRECT   @map("correct")
+  INCORRECT @map("incorrect")
+
+  @@map("prediction_status")
+}
+
+model User {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  passwordHash String        @map("password_hash")
+  name         String
+  role         UserRole      @default(FAN)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+  predictions  Prediction[]
+  chatMessages ChatMessage[]
+
+  @@map("users")
+}
+
+model Match {
+  id                 String        @id @default(cuid())
+  title              String
+  teamA              String        @map("team_a")
+  teamB              String        @map("team_b")
+  teamAShort         String        @map("team_a_short")
+  teamBShort         String        @map("team_b_short")
+  venue              String
+  format             String        @default("T20")
+  oversPerInnings    Int           @default(20) @map("overs_per_innings")
+  status             MatchStatus   @default(UPCOMING)
+  isDemo             Boolean       @default(false) @map("is_demo")
+  currentCycleNumber Int           @default(1) @map("current_cycle_number")
+  lastSequence       Int           @default(0) @map("last_sequence")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+  cycles             MatchCycle[]
+  players            Player[]
+  balls              Ball[]
+  predictions        Prediction[]
+  chatMessages       ChatMessage[]
+
+  @@map("matches")
+}
+
+model MatchCycle {
+  id            String       @id @default(cuid())
+  matchId       String       @map("match_id")
+  cycleNumber   Int          @map("cycle_number")
+  status        CycleStatus  @default(IN_PROGRESS)
+  winnerTeam    String?      @map("winner_team")
+  resultSummary String?      @map("result_summary")
+  startedAt     DateTime     @default(now()) @map("started_at")
+  endedAt       DateTime?    @map("ended_at")
+  match         Match        @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  balls         Ball[]
+  predictions   Prediction[]
+
+  @@unique([matchId, cycleNumber])
+  @@index([matchId, status])
+  @@map("match_cycles")
+}
+
+model Player {
+  id              String     @id @default(cuid())
+  matchId         String     @map("match_id")
+  name            String
+  shortName       String     @map("short_name")
+  teamSide        TeamSide   @map("team_side")
+  role            PlayerRole
+  battingOrder    Int        @map("batting_order")
+  createdAt       DateTime   @default(now()) @map("created_at")
+  match           Match      @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  battedBalls     Ball[]     @relation("BallBatter")
+  nonStrikerBalls Ball[]     @relation("BallNonStriker")
+  bowledBalls     Ball[]     @relation("BallBowler")
+  dismissedBalls  Ball[]     @relation("BallDismissed")
+
+  @@unique([matchId, teamSide, battingOrder])
+  @@index([matchId, teamSide])
+  @@map("players")
+}
+
+model Ball {
+  id                String        @id @default(cuid())
+  matchId           String        @map("match_id")
+  cycleId           String        @map("cycle_id")
+  sequence          Int
+  innings           Int
+  overNumber        Int           @map("over_number")
+  ballInOver        Int           @map("ball_in_over")
+  isLegalDelivery   Boolean       @default(true) @map("is_legal_delivery")
+  batterId          String        @map("batter_id")
+  nonStrikerId      String        @map("non_striker_id")
+  bowlerId          String        @map("bowler_id")
+  runsOffBat        Int           @default(0) @map("runs_off_bat")
+  extraRuns         Int           @default(0) @map("extra_runs")
+  totalRuns         Int           @default(0) @map("total_runs")
+  extraType         BallExtraType @default(NONE) @map("extra_type")
+  isWicket          Boolean       @default(false) @map("is_wicket")
+  wicketType        WicketType?   @map("wicket_type")
+  dismissedPlayerId String?       @map("dismissed_player_id")
+  commentary        String
+  createdAt         DateTime      @default(now()) @map("created_at")
+  match             Match         @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  cycle             MatchCycle    @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  batter            Player        @relation("BallBatter", fields: [batterId], references: [id], onDelete: Restrict)
+  nonStriker        Player        @relation("BallNonStriker", fields: [nonStrikerId], references: [id], onDelete: Restrict)
+  bowler            Player        @relation("BallBowler", fields: [bowlerId], references: [id], onDelete: Restrict)
+  dismissedPlayer   Player?       @relation("BallDismissed", fields: [dismissedPlayerId], references: [id], onDelete: SetNull)
+
+  @@unique([matchId, sequence])
+  @@index([matchId, cycleId, sequence])
+  @@index([matchId, cycleId, innings, overNumber, sequence])
+  @@map("balls")
+}
+
+model Prediction {
+  id            String           @id @default(cuid())
+  userId        String           @map("user_id")
+  matchId       String           @map("match_id")
+  cycleId       String           @map("cycle_id")
+  innings       Int
+  overNumber    Int              @map("over_number")
+  predictedRuns Int              @map("predicted_runs")
+  actualRuns    Int?             @map("actual_runs")
+  points        Int              @default(0)
+  status        PredictionStatus @default(PENDING)
+  resolvedAt    DateTime?        @map("resolved_at")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+  user          User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match         Match            @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  cycle         MatchCycle       @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, cycleId, innings, overNumber])
+  @@index([cycleId, innings, overNumber, status])
+  @@index([matchId, status, points])
+  @@index([userId, points])
+  @@map("predictions")
+}
+
+model ChatMessage {
+  id        String   @id @default(cuid())
+  matchId   String   @map("match_id")
+  userId    String   @map("user_id")
+  content   String
+  createdAt DateTime @default(now()) @map("created_at")
+  match     Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([matchId, createdAt, id])
+  @@index([userId, createdAt])
+  @@map("chat_messages")
+}
