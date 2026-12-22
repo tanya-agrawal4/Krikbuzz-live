@@ -1,0 +1,284 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { clientEnv } from '../lib/env';
+
+export type MatchSocketStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'error';
+
+export interface BallSocketMessage {
+  type: 'ball';
+  seq: number;
+  matchId: string;
+  cycleId: string;
+  cycleNumber: number;
+  cycleStarted: boolean;
+  sentAt: number;
+  ball: {
+    id: string;
+    sequence: number;
+    innings: number;
+    overNumber: number;
+    ballInOver: number;
+    isLegalDelivery: boolean;
+    batterName: string;
+    bowlerName: string;
+    runsOffBat: number;
+    extraRuns: number;
+    totalRuns: number;
+    extraType: string;
+    isWicket: boolean;
+    wicketType: string | null;
+    commentary: string;
+    createdAt: string;
+  };
+  scorecard: Record<string, unknown>;
+}
+
+export interface UseMatchSocketOptions {
+  matchId: string | null;
+  initialSince?: number;
+  enabled?: boolean;
+  baseUrl?: string;
+  baseRetryDelayMs?: number;
+  maxRetryDelayMs?: number;
+  onBall?: (message: BallSocketMessage) => void;
+}
+
+export interface UseMatchSocketResult {
+  status: MatchSocketStatus;
+  lastSeq: number;
+  lastBall: BallSocketMessage | null;
+  reconnectAttempt: number;
+  error: string | null;
+  reconnect: () => void;
+}
+
+export function buildMatchSocketUrl(
+  matchId: string,
+  since: number,
+  configuredBaseUrl?: string,
+): string {
+  const base = (configuredBaseUrl ?? clientEnv.apiBaseUrl).trim();
+  const params = new URLSearchParams({ matchId, since: String(since) });
+
+  if (base) {
+    const wsBase = base.replace(/^http/i, 'ws').replace(/\/$/, '');
+    return `${wsBase}/ws?${params.toString()}`;
+  }
+
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws?${params.toString()}`;
+}
+
+export function calculateBackoffDelayMs(
+  attempt: number,
+  baseDelayMs = 500,
+  maxDelayMs = 15_000,
+): number {
+  const exp = Math.min(attempt, 10);
+  return Math.min(maxDelayMs, baseDelayMs * 2 ** exp);
+}
+
+function isBallMessage(value: unknown): value is BallSocketMessage {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<BallSocketMessage>;
+  return (
+    candidate.type === 'ball' &&
+    typeof candidate.seq === 'number' &&
+    Number.isInteger(candidate.seq) &&
+    candidate.seq >= 1 &&
+    typeof candidate.matchId === 'string' &&
+    candidate.ball !== undefined &&
+    candidate.scorecard !== undefined
+  );
+}
+
+export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketResult {
+  const {
+    matchId,
+    initialSince = 0,
+    enabled = true,
+    baseUrl,
+    baseRetryDelayMs = 500,
+    maxRetryDelayMs = 15_000,
+    onBall,
+  } = options;
+
+  const [status, setStatus] = useState<MatchSocketStatus>('idle');
+  const [lastSeq, setLastSeq] = useState<number>(initialSince);
+  const [lastBall, setLastBall] = useState<BallSocketMessage | null>(null);
+  const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
+  const [error, setError] = useState<string | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState<number>(0);
+
+  const lastSeqRef = useRef<number>(initialSince);
+  const onBallRef = useRef(onBall);
+  onBallRef.current = onBall;
+
+  useEffect(() => {
+    lastSeqRef.current = initialSince;
+    setLastSeq(initialSince);
+    setLastBall(null);
+    setReconnectAttempt(0);
+    setError(null);
+  }, [matchId, initialSince]);
+
+  const reconnect = useCallback(() => {
+    setReconnectNonce((count) => count + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!enabled || !matchId) {
+      setStatus('idle');
+      return;
+    }
+
+    let disposed = false;
+    let activeSocket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const clearRetryTimer = (): void => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const scheduleReconnect = (reason?: string): void => {
+      if (disposed || retryTimer !== null) {
+        return;
+      }
+      const delay = calculateBackoffDelayMs(attempt, baseRetryDelayMs, maxRetryDelayMs);
+      attempt += 1;
+      setReconnectAttempt(attempt);
+      setStatus('reconnecting');
+      if (reason) {
+        setError(reason);
+      }
+
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect();
+      }, delay);
+    };
+
+    const connect = (): void => {
+      if (disposed) {
+        return;
+      }
+
+      const url = buildMatchSocketUrl(matchId, lastSeqRef.current, baseUrl);
+      setStatus(attempt === 0 ? 'connecting' : 'reconnecting');
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch (err) {
+        scheduleReconnect(err instanceof Error ? err.message : 'Unable to open WebSocket');
+        return;
+      }
+
+      activeSocket = ws;
+
+      ws.addEventListener('open', () => {
+        if (disposed || activeSocket !== ws) {
+          ws.close(1000, 'Stale connection');
+          return;
+        }
+        attempt = 0;
+        setReconnectAttempt(0);
+        setError(null);
+        setStatus('connected');
+      });
+
+      ws.addEventListener('message', (event) => {
+        if (disposed || activeSocket !== ws) {
+          return;
+        }
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+
+        if (!isBallMessage(parsed) || parsed.matchId !== matchId) {
+          return;
+        }
+
+        // Deduplicate already-seen sequences.
+        if (parsed.seq <= lastSeqRef.current) {
+          return;
+        }
+
+        // Detect sequence gaps and recover by reconnecting from last contiguous sequence.
+        if (parsed.seq > lastSeqRef.current + 1) {
+          setError(`Detected sequence gap (${lastSeqRef.current} -> ${parsed.seq}); recovering`);
+          ws.close(4000, 'Sequence gap recovery');
+          return;
+        }
+
+        lastSeqRef.current = parsed.seq;
+        setLastSeq(parsed.seq);
+        setLastBall(parsed);
+        onBallRef.current?.(parsed);
+      });
+
+      ws.addEventListener('error', () => {
+        if (disposed || activeSocket !== ws) {
+          return;
+        }
+        setStatus('error');
+        setError('WebSocket connection error');
+      });
+
+      ws.addEventListener('close', (event) => {
+        if (disposed || activeSocket !== ws) {
+          return;
+        }
+        activeSocket = null;
+
+        if (event.code === 1000 && event.reason === 'Component unmount') {
+          setStatus('disconnected');
+          return;
+        }
+
+        scheduleReconnect(event.reason || 'Connection closed');
+      });
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      clearRetryTimer();
+      if (activeSocket) {
+        const socketToClose = activeSocket;
+        activeSocket = null;
+        if (
+          socketToClose.readyState === WebSocket.OPEN ||
+          socketToClose.readyState === WebSocket.CONNECTING
+        ) {
+          socketToClose.close(1000, 'Component unmount');
+        }
+      }
+    };
+  }, [matchId, enabled, baseUrl, baseRetryDelayMs, maxRetryDelayMs, reconnectNonce]);
+
+  return {
+    status,
+    lastSeq,
+    lastBall,
+    reconnectAttempt,
+    error,
+    reconnect,
+  };
+}

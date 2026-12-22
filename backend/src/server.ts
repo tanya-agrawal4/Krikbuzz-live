@@ -1,16 +1,42 @@
 import http from 'node:http';
-import { createApp } from './app.js';
+import { createAppWithContext } from './app.js';
 import { getEnv } from './config/env.js';
-import { disconnectPrisma } from './db/prisma.js';
+import { DEMO_MATCH_ID } from './cricket/demoMatch.js';
+import { disconnectPrisma, getPrismaClient } from './db/prisma.js';
+import { createPrismaMatchStore } from './services/matchStore.js';
+import { createMatchSocketServer } from './ws/matchSocketServer.js';
+
+async function bootstrapSimulator(
+  enabled: boolean,
+  intervalMs: number,
+  simulatorService: ReturnType<typeof createAppWithContext>['simulatorService'],
+): Promise<void> {
+  if (!enabled) {
+    return;
+  }
+
+  try {
+    await simulatorService.ensureDemoMatch();
+    simulatorService.startAutoSimulation(DEMO_MATCH_ID, intervalMs);
+    console.log(`Demo match simulator started for "${DEMO_MATCH_ID}" (${intervalMs}ms interval)`);
+  } catch (err) {
+    console.error(
+      'Unable to initialize demo match simulator on startup (check PostgreSQL connectivity):',
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
 
 function startServer(): void {
   const env = getEnv();
-  const app = createApp({
+  const matchStore = createPrismaMatchStore(getPrismaClient());
+  const { app, simulatorService, deliveryEvents } = createAppWithContext({
     corsOrigin: env.CORS_ORIGIN,
     logLevel: env.NODE_ENV === 'test' ? 'silent' : env.LOG_LEVEL,
     jwtSecret: env.JWT_SECRET,
     jwtExpiresIn: env.JWT_EXPIRES_IN,
     bcryptRounds: env.BCRYPT_ROUNDS,
+    matchStore,
     authRateLimit: {
       windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
       signupMax: env.AUTH_SIGNUP_RATE_LIMIT_MAX,
@@ -19,22 +45,35 @@ function startServer(): void {
   });
 
   const server = http.createServer(app);
+  const wsServer = createMatchSocketServer({
+    server,
+    matchStore,
+    deliveryEvents,
+    heartbeatIntervalMs: env.WS_HEARTBEAT_INTERVAL_MS,
+    maxBufferedBytes: env.WS_MAX_BUFFERED_BYTES,
+  });
+
+  const simulatorEnabled = env.SIMULATOR_ENABLED ?? env.NODE_ENV !== 'test';
 
   server.listen(env.PORT, () => {
     console.log(
       `Krikbuzz Live backend listening on http://localhost:${env.PORT} (${env.NODE_ENV})`,
     );
+    void bootstrapSimulator(simulatorEnabled, env.SIMULATOR_INTERVAL_MS, simulatorService);
   });
 
   const shutdown = (signal: string): void => {
     console.log(`${signal} received, shutting down gracefully...`);
-    server.close(async (err) => {
-      if (err) {
-        console.error('Error closing HTTP server:', err);
-        process.exitCode = 1;
-      }
-      await disconnectPrisma();
-      process.exit();
+    simulatorService.stopAll();
+    void wsServer.close().finally(() => {
+      server.close(async (err) => {
+        if (err) {
+          console.error('Error closing HTTP server:', err);
+          process.exitCode = 1;
+        }
+        await disconnectPrisma();
+        process.exit();
+      });
     });
 
     setTimeout(() => {

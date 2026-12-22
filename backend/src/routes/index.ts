@@ -1,11 +1,14 @@
 import { Router } from 'express';
 import type { RateLimitRequestHandler } from 'express-rate-limit';
 import type { AuthService } from '../services/authService.js';
+import type { SimulatorService } from '../services/simulatorService.js';
 import { createAuthRouter } from './auth.js';
 import { healthRouter } from './health.js';
+import { createMatchesRouter } from './matches.js';
 
 export interface ApiRouterOptions {
   authService: AuthService;
+  simulatorService: SimulatorService;
   signupLimiter: RateLimitRequestHandler;
   loginLimiter: RateLimitRequestHandler;
 }
@@ -20,6 +23,13 @@ export function createApiRouter(options: ApiRouterOptions): Router {
       authService: options.authService,
       signupLimiter: options.signupLimiter,
       loginLimiter: options.loginLimiter,
+    }),
+  );
+  apiRouter.use(
+    '/matches',
+    createMatchesRouter({
+      authService: options.authService,
+      simulatorService: options.simulatorService,
     }),
   );
 

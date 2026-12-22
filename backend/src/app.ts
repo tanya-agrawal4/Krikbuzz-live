@@ -8,6 +8,9 @@ import { createAuthRateLimiter } from './middleware/rateLimit.js';
 import { createRequestLogger } from './middleware/requestLogger.js';
 import { createApiRouter } from './routes/index.js';
 import { createAuthService, type AuthService } from './services/authService.js';
+import { createDeliveryEventBus, type DeliveryEventBus } from './services/deliveryEvents.js';
+import { createPrismaMatchStore, type MatchStore } from './services/matchStore.js';
+import { createSimulatorService, type SimulatorService } from './services/simulatorService.js';
 import { createPrismaUserStore, type UserStore } from './services/userStore.js';
 
 export interface AppRateLimitConfig {
@@ -24,12 +27,17 @@ export interface AppOptions {
   bcryptRounds?: number;
   userStore?: UserStore;
   authService?: AuthService;
+  matchStore?: MatchStore;
+  deliveryEvents?: DeliveryEventBus;
+  simulatorService?: SimulatorService;
   authRateLimit?: AppRateLimitConfig;
 }
 
 export interface AppContext {
   app: Express;
   authService: AuthService;
+  deliveryEvents: DeliveryEventBus;
+  simulatorService: SimulatorService;
 }
 
 export function createAppWithContext(options: AppOptions = {}): AppContext {
@@ -45,6 +53,15 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
       jwtSecret: options.jwtSecret ?? process.env.JWT_SECRET ?? '',
       jwtExpiresIn: options.jwtExpiresIn ?? '1d',
       bcryptRounds: options.bcryptRounds ?? 12,
+    });
+
+  const deliveryEvents = options.deliveryEvents ?? createDeliveryEventBus();
+  const matchStore = options.matchStore ?? createPrismaMatchStore(getPrismaClient());
+  const simulatorService =
+    options.simulatorService ??
+    createSimulatorService({
+      matchStore,
+      deliveryEvents,
     });
 
   const windowMs = options.authRateLimit?.windowMs ?? 15 * 60 * 1000;
@@ -80,6 +97,7 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
     '/api',
     createApiRouter({
       authService,
+      simulatorService,
       signupLimiter,
       loginLimiter,
     }),
@@ -88,7 +106,7 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
   app.use(notFoundHandler);
   app.use(errorHandler);
 
-  return { app, authService };
+  return { app, authService, deliveryEvents, simulatorService };
 }
 
 export function createApp(options: AppOptions = {}): Express {

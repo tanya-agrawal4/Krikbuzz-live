@@ -38,6 +38,17 @@ const envSchema = z
       .default(15 * 60 * 1000),
     AUTH_SIGNUP_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
     AUTH_LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(20),
+    SIMULATOR_ENABLED: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((value) => (value === undefined ? undefined : value === 'true')),
+    SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(3000),
+    WS_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
+    WS_MAX_BUFFERED_BYTES: z.coerce
+      .number()
+      .int()
+      .min(64 * 1024)
+      .default(1024 * 1024),
     AI_PROVIDER: z.enum(['gemini', 'groq']).default('gemini'),
     GEMINI_API_KEY: optionalNonEmpty,
     GROQ_API_KEY: optionalNonEmpty,

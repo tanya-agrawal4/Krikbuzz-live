@@ -2,6 +2,7 @@ import { PrismaClient, UserRole } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { z } from 'zod';
 import { loadDotEnv } from '../src/config/env.js';
+import { DEMO_MATCH, DEMO_MATCH_ID, DEMO_PLAYERS } from '../src/cricket/demoMatch.js';
 
 const seedEnvSchema = z.object({
   DATABASE_URL: z
@@ -57,35 +58,50 @@ async function seedUser(
 
 async function seedDemoMatch(prisma: PrismaClient): Promise<void> {
   await prisma.match.upsert({
-    where: { id: 'demo' },
-    update: {},
+    where: { id: DEMO_MATCH_ID },
+    update: {
+      title: DEMO_MATCH.title,
+      teamA: DEMO_MATCH.teamA,
+      teamB: DEMO_MATCH.teamB,
+      teamAShort: DEMO_MATCH.teamAShort,
+      teamBShort: DEMO_MATCH.teamBShort,
+      venue: DEMO_MATCH.venue,
+    },
     create: {
-      id: 'demo',
-      title: 'Demo T20 Live Match',
-      teamA: 'India XI',
-      teamB: 'World XI',
-      teamAShort: 'IND',
-      teamBShort: 'WXI',
-      venue: 'Wankhede Stadium, Mumbai',
-      format: 'T20',
-      oversPerInnings: 20,
-      status: 'UPCOMING',
-      isDemo: true,
+      ...DEMO_MATCH,
+      status: 'LIVE',
       currentCycleNumber: 1,
       lastSequence: 0,
     },
   });
 
+  for (const player of DEMO_PLAYERS) {
+    await prisma.player.upsert({
+      where: {
+        matchId_teamSide_battingOrder: {
+          matchId: DEMO_MATCH_ID,
+          teamSide: player.teamSide,
+          battingOrder: player.battingOrder,
+        },
+      },
+      update: {},
+      create: {
+        matchId: DEMO_MATCH_ID,
+        ...player,
+      },
+    });
+  }
+
   await prisma.matchCycle.upsert({
     where: {
       matchId_cycleNumber: {
-        matchId: 'demo',
+        matchId: DEMO_MATCH_ID,
         cycleNumber: 1,
       },
     },
     update: {},
     create: {
-      matchId: 'demo',
+      matchId: DEMO_MATCH_ID,
       cycleNumber: 1,
       status: 'IN_PROGRESS',
     },
@@ -128,7 +144,9 @@ async function main(): Promise<void> {
 
     await seedDemoMatch(prisma);
 
-    console.log(`Seed complete: admin=${adminResult}, fan=${fanResult}, demoMatch=ready`);
+    console.log(
+      `Seed complete: admin=${adminResult}, fan=${fanResult}, demoMatch=ready (${DEMO_PLAYERS.length} players)`,
+    );
   } finally {
     await prisma.$disconnect();
   }
