@@ -129,7 +129,6 @@ function buildReplayMessages(bundle: ReplayBundle): BallBroadcastMessage[] {
   }
 
   const playerMap = new Map(bundle.players.map((player) => [player.id, player]));
-  const cycleMap = new Map(bundle.cycles.map((cycle) => [cycle.id, cycle]));
   const contextByCycle = new Map<string, BallRecord[]>();
   const messages: BallBroadcastMessage[] = [];
   const sentAt = Date.now();
@@ -144,12 +143,10 @@ function buildReplayMessages(bundle: ReplayBundle): BallBroadcastMessage[] {
   }
 
   const replaySet = new Set(bundle.missedBalls.map((ball) => ball.sequence));
-  const runningBallsByCycle = new Map<string, BallRecord[]>();
 
   for (const cycle of bundle.cycles) {
     const cycleBalls = contextByCycle.get(cycle.id) ?? [];
     const accumulated: BallRecord[] = [];
-    runningBallsByCycle.set(cycle.id, accumulated);
 
     for (let index = 0; index < cycleBalls.length; index += 1) {
       const ball = cycleBalls[index]!;
@@ -177,13 +174,10 @@ function buildReplayMessages(bundle: ReplayBundle): BallBroadcastMessage[] {
     }
   }
 
-  // Fallback check: keep ordered strictly by sequence if cycles were ever returned out of order.
+  // Keep ordered strictly by sequence if cycles were ever returned out of order.
   if (messages.length > 1) {
     messages.sort((a, b) => a.seq - b.seq);
   }
-
-  // Avoid unused warning if cycleMap is inspected later.
-  void cycleMap;
 
   return messages;
 }

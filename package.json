@@ -21,6 +21,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "npm run test --workspaces",
+    "loadtest:ws": "npm run loadtest:ws -w backend",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
     "db:validate": "npm run prisma:validate -w backend",

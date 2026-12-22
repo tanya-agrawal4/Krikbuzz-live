@@ -4,19 +4,11 @@ import bcrypt from 'bcrypt';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createAppWithContext } from '../src/app.js';
-import { DEMO_MATCH, DEMO_MATCH_ID, DEMO_PLAYERS } from '../src/cricket/demoMatch.js';
-import type {
-  BallRecord,
-  CycleInfo,
-  DeliveryCommittedEvent,
-  DeliveryOutcome,
-  MatchInfo,
-  PlayerInfo,
-} from '../src/cricket/types.js';
+import type { DeliveryCommittedEvent, DeliveryOutcome } from '../src/cricket/types.js';
 import { createDeliveryEventBus } from '../src/services/deliveryEvents.js';
-import type { MatchSnapshot, MatchStore, MatchTransaction } from '../src/services/matchStore.js';
 import { createSimulatorService } from '../src/services/simulatorService.js';
 import type { CreateUserInput, StoredUser, UserStore } from '../src/services/userStore.js';
+import { createInMemoryMatchStore } from './helpers/inMemoryMatchStore.js';
 
 const TEST_JWT_SECRET = 'test-only-jwt-secret-that-is-longer-than-32-chars';
 
@@ -52,165 +44,6 @@ function createInMemoryUserStore(): UserStore {
       return user;
     },
   };
-}
-
-function createInMemoryMatchStore(oversPerInnings = 1): {
-  matchStore: MatchStore;
-  cycles: CycleInfo[];
-  balls: BallRecord[];
-} {
-  const matches = new Map<string, MatchInfo>();
-  const playersByMatch = new Map<string, PlayerInfo[]>();
-  const cycles: CycleInfo[] = [];
-  const balls: BallRecord[] = [];
-  const locks = new Map<string, Promise<unknown>>();
-
-  function snapshotOf(matchId: string): MatchSnapshot | null {
-    const match = matches.get(matchId);
-    if (!match) return null;
-    const players = playersByMatch.get(matchId) ?? [];
-    let activeCycle = cycles.find(
-      (c) => c.matchId === matchId && c.cycleNumber === match.currentCycleNumber,
-    );
-    if (!activeCycle) {
-      activeCycle = {
-        id: crypto.randomUUID(),
-        matchId,
-        cycleNumber: match.currentCycleNumber,
-        status: 'IN_PROGRESS',
-        winnerTeam: null,
-        resultSummary: null,
-        startedAt: new Date(),
-        endedAt: null,
-      };
-      cycles.push(activeCycle);
-    }
-    const cycleBalls = balls
-      .filter((b) => b.matchId === matchId && b.cycleId === activeCycle!.id)
-      .sort((a, b) => a.sequence - b.sequence);
-    return {
-      match: { ...match },
-      players: players.map((p) => ({ ...p })),
-      activeCycle: { ...activeCycle },
-      cycleBalls: cycleBalls.map((b) => ({ ...b })),
-    };
-  }
-
-  const matchStore: MatchStore = {
-    async ensureDemoMatch() {
-      if (!matches.has(DEMO_MATCH_ID)) {
-        matches.set(DEMO_MATCH_ID, {
-          ...DEMO_MATCH,
-          oversPerInnings,
-          status: 'LIVE',
-          currentCycleNumber: 1,
-          lastSequence: 0,
-        });
-        playersByMatch.set(
-          DEMO_MATCH_ID,
-          DEMO_PLAYERS.map((player, index) => ({
-            id: `demo-p-${index + 1}`,
-            matchId: DEMO_MATCH_ID,
-            ...player,
-          })),
-        );
-      }
-      return snapshotOf(DEMO_MATCH_ID)!;
-    },
-
-    async listMatchSnapshots() {
-      return [...matches.keys()].map((id) => snapshotOf(id)!);
-    },
-
-    async getBallsSince(matchId, sinceSequence) {
-      if (!matches.has(matchId)) {
-        return { matchExists: false, players: [], balls: [] };
-      }
-      return {
-        matchExists: true,
-        players: [...(playersByMatch.get(matchId) ?? [])],
-        balls: balls
-          .filter((b) => b.matchId === matchId && b.sequence > sinceSequence)
-          .sort((a, b) => a.sequence - b.sequence)
-          .map((b) => ({ ...b })),
-      };
-    },
-
-    async withMatchLock<T>(matchId: string, fn: (tx: MatchTransaction) => Promise<T>): Promise<T> {
-      const prev = locks.get(matchId) ?? Promise.resolve();
-      const next = prev
-        .catch(() => undefined)
-        .then(async () => {
-          const tx: MatchTransaction = {
-            async getMatchSnapshot(id) {
-              await Promise.resolve();
-              return snapshotOf(id);
-            },
-            async startNextCycle(id, previousCycleId, nextCycleNumber) {
-              const prevCycle = cycles.find((c) => c.id === previousCycleId);
-              if (prevCycle && prevCycle.status === 'IN_PROGRESS') {
-                prevCycle.status = 'COMPLETED';
-                prevCycle.endedAt = new Date();
-              }
-              const match = matches.get(id)!;
-              match.currentCycleNumber = nextCycleNumber;
-              match.status = 'LIVE';
-              const created: CycleInfo = {
-                id: crypto.randomUUID(),
-                matchId: id,
-                cycleNumber: nextCycleNumber,
-                status: 'IN_PROGRESS',
-                winnerTeam: null,
-                resultSummary: null,
-                startedAt: new Date(),
-                endedAt: null,
-              };
-              cycles.push(created);
-              return { ...created };
-            },
-            async completeCycle(cycleId, result) {
-              const cycle = cycles.find((c) => c.id === cycleId)!;
-              cycle.status = 'COMPLETED';
-              cycle.winnerTeam = result.winnerTeam;
-              cycle.resultSummary = result.resultSummary;
-              cycle.endedAt = new Date();
-              return { ...cycle };
-            },
-            async incrementSequenceAndSetStatus(id, status) {
-              await Promise.resolve();
-              const match = matches.get(id)!;
-              match.lastSequence += 1;
-              match.status = status;
-              return match.lastSequence;
-            },
-            async createBall(data) {
-              if (balls.some((b) => b.matchId === data.matchId && b.sequence === data.sequence)) {
-                throw new Error(`Duplicate sequence ${data.sequence}`);
-              }
-              const created: BallRecord = {
-                id: crypto.randomUUID(),
-                ...data,
-                createdAt: new Date(),
-              };
-              balls.push(created);
-              return { ...created };
-            },
-          };
-          return fn(tx);
-        });
-      locks.set(
-        matchId,
-        next.finally(() => {
-          if (locks.get(matchId) === next) {
-            locks.delete(matchId);
-          }
-        }),
-      );
-      return next;
-    },
-  };
-
-  return { matchStore, cycles, balls };
 }
 
 function sequenceGenerator(outcomes: DeliveryOutcome[]): () => DeliveryOutcome {

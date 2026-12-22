@@ -73,16 +73,18 @@ export function createSimulatorService(options: SimulatorServiceOptions): Simula
 
   function runSerialized<T>(matchId: string, task: () => Promise<T>): Promise<T> {
     const previous = matchQueues.get(matchId) ?? Promise.resolve();
-    const current = previous.catch(() => undefined).then(task);
-
-    matchQueues.set(
-      matchId,
-      current.finally(() => {
-        if (matchQueues.get(matchId) === current) {
-          matchQueues.delete(matchId);
-        }
-      }),
+    const current = previous.then(task);
+    const nextTail = current.then(
+      () => undefined,
+      () => undefined,
     );
+
+    matchQueues.set(matchId, nextTail);
+    void nextTail.then(() => {
+      if (matchQueues.get(matchId) === nextTail) {
+        matchQueues.delete(matchId);
+      }
+    });
 
     return current;
   }

@@ -1,0 +1,147 @@
+export type UserRole = 'fan' | 'admin';
+
+export interface PublicUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  createdAt: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: PublicUser;
+}
+
+export interface SerializedBall {
+  id: string;
+  matchId: string;
+  cycleId: string;
+  sequence: number;
+  innings: number;
+  overNumber: number;
+  ballInOver: number;
+  isLegalDelivery: boolean;
+  batterId: string;
+  batterName: string;
+  nonStrikerId: string;
+  bowlerId: string;
+  bowlerName: string;
+  runsOffBat: number;
+  extraRuns: number;
+  totalRuns: number;
+  extraType: 'NONE' | 'WIDE' | 'NO_BALL' | 'BYE' | 'LEG_BYE';
+  isWicket: boolean;
+  wicketType: string | null;
+  dismissedPlayerId: string | null;
+  commentary: string;
+  createdAt: string;
+}
+
+export interface BatterStats {
+  playerId: string;
+  name: string;
+  shortName: string;
+  battingOrder: number;
+  runs: number;
+  balls: number;
+  fours: number;
+  sixes: number;
+  strikeRate: number;
+  isOut: boolean;
+  dismissal: string | null;
+  isOnStrike: boolean;
+  isAtCrease: boolean;
+}
+
+export interface BowlerStats {
+  playerId: string;
+  name: string;
+  shortName: string;
+  legalBalls: number;
+  overs: string;
+  runsConceded: number;
+  wickets: number;
+  wides: number;
+  noBalls: number;
+  economy: number;
+}
+
+export interface InningsSummary {
+  innings: 1 | 2;
+  battingTeam: string;
+  battingTeamShort: string;
+  bowlingTeam: string;
+  bowlingTeamShort: string;
+  runs: number;
+  wickets: number;
+  legalBalls: number;
+  overs: string;
+  currentRunRate: number;
+  extras: {
+    total: number;
+    wides: number;
+    noBalls: number;
+  };
+  isComplete: boolean;
+  battingScorecard: BatterStats[];
+  bowlingScorecard: BowlerStats[];
+}
+
+export interface MatchResult {
+  winnerTeam: string | null;
+  winnerTeamShort: string | null;
+  resultSummary: string;
+}
+
+export interface MatchScorecard {
+  cycleId: string;
+  cycleNumber: number;
+  currentInnings: 1 | 2;
+  battingTeam: string;
+  battingTeamShort: string;
+  bowlingTeam: string;
+  bowlingTeamShort: string;
+  runs: number;
+  wickets: number;
+  legalBalls: number;
+  overs: string;
+  target: number | null;
+  runsRemaining: number | null;
+  ballsRemaining: number;
+  currentRunRate: number;
+  requiredRunRate: number | null;
+  striker: BatterStats | null;
+  nonStriker: BatterStats | null;
+  currentBowler: BowlerStats | null;
+  inningsSummaries: InningsSummary[];
+  recentDeliveries: SerializedBall[];
+  isMatchComplete: boolean;
+  result: MatchResult | null;
+}
+
+export interface MatchSummary {
+  id: string;
+  title: string;
+  teamA: string;
+  teamB: string;
+  teamAShort: string;
+  teamBShort: string;
+  venue: string;
+  format: string;
+  oversPerInnings: number;
+  status: 'UPCOMING' | 'LIVE' | 'PAUSED' | 'COMPLETED';
+  isDemo: boolean;
+  currentCycleNumber: number;
+  lastSequence: number;
+  scorecard: MatchScorecard;
+}
+
+export interface SimulateBallResponse {
+  ball: SerializedBall;
+  match: Omit<MatchSummary, 'scorecard'>;
+  scorecard: MatchScorecard;
+  cycleStarted: boolean;
+}
+
+export type AppView = 'live' | 'scorecard' | 'feed' | 'admin' | 'signin' | 'signup';
