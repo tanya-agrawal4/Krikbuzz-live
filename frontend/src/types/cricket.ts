@@ -144,4 +144,57 @@ export interface SimulateBallResponse {
   cycleStarted: boolean;
 }
 
-export type AppView = 'live' | 'scorecard' | 'feed' | 'admin' | 'signin' | 'signup';
+export type PredictionBucket = '0-5' | '6-10' | '11+';
+
+export interface TargetOverInfo {
+  cycleId: string;
+  cycleNumber: number;
+  innings: 1 | 2;
+  over: number;
+  isOpen: boolean;
+}
+
+export interface PredictionItem {
+  id: string;
+  matchId: string;
+  cycleId: string;
+  cycleNumber: number;
+  innings: number;
+  over: number;
+  bucket: PredictionBucket;
+  actualRuns: number | null;
+  actualBucket: PredictionBucket | null;
+  points: number;
+  status: 'pending' | 'correct' | 'adjacent' | 'incorrect' | 'cancelled';
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  name: string;
+  points: number;
+  correctCount: number;
+  adjacentCount: number;
+  settledCount: number;
+}
+
+export interface LeaderboardResponse {
+  matchId: string;
+  leaderboard: LeaderboardEntry[];
+  targetOver: TargetOverInfo | null;
+}
+
+export interface UserPredictionsResponse {
+  matchId: string;
+  predictions: PredictionItem[];
+  targetOver: TargetOverInfo | null;
+}
+
+export interface SubmitPredictionResponse {
+  prediction: PredictionItem;
+  targetOver: TargetOverInfo | null;
+}
+
+export type AppView = 'live' | 'scorecard' | 'feed' | 'predictions' | 'admin' | 'signin' | 'signup';

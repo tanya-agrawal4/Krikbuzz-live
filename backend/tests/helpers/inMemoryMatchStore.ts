@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { DEMO_MATCH, DEMO_MATCH_ID, DEMO_PLAYERS } from '../../src/cricket/demoMatch.js';
+import type { LeaderboardRowInput } from '../../src/cricket/predictions.js';
 import type { BallRecord, CycleInfo, MatchInfo, PlayerInfo } from '../../src/cricket/types.js';
 import type {
   MatchSnapshot,
@@ -7,18 +9,22 @@ import type {
   MatchTransaction,
   ReplayBundle,
 } from '../../src/services/matchStore.js';
+import type { PredictionRecord } from '../../src/services/predictionService.js';
 
 export interface InMemoryMatchStoreOptions {
   oversPerInnings?: number;
   beforeReplayReturn?: (matchId: string, sinceSequence: number) => Promise<void>;
   failCreateBallWhen?: (sequence: number) => boolean;
+  userNameLookup?: (userId: string) => string | undefined;
 }
 
 export interface InMemoryMatchStoreHandle {
   matchStore: MatchStore;
   cycles: CycleInfo[];
   balls: BallRecord[];
+  predictions: PredictionRecord[];
   seedMatch(match: Omit<MatchInfo, 'lastSequence' | 'currentCycleNumber'>): void;
+  registerUserName(userId: string, name: string): void;
 }
 
 export function createInMemoryMatchStore(
@@ -32,6 +38,8 @@ export function createInMemoryMatchStore(
   const playersByMatch = new Map<string, PlayerInfo[]>();
   const cycles: CycleInfo[] = [];
   const balls: BallRecord[] = [];
+  const predictions: PredictionRecord[] = [];
+  const userNames = new Map<string, string>();
   const locks = new Map<string, Promise<unknown>>();
 
   function snapshotOf(matchId: string): MatchSnapshot | null {
@@ -63,6 +71,33 @@ export function createInMemoryMatchStore(
       activeCycle: { ...activeCycle },
       cycleBalls: cycleBalls.map((b) => ({ ...b })),
     };
+  }
+
+  function computeLeaderboardRows(matchId: string): LeaderboardRowInput[] {
+    const byUser = new Map<string, LeaderboardRowInput>();
+    for (const row of predictions) {
+      if (row.matchId !== matchId) continue;
+      if (row.status !== 'CORRECT' && row.status !== 'ADJACENT' && row.status !== 'INCORRECT') {
+        continue;
+      }
+      let entry = byUser.get(row.userId);
+      if (!entry) {
+        entry = {
+          userId: row.userId,
+          name: normalized.userNameLookup?.(row.userId) ?? userNames.get(row.userId) ?? row.userId,
+          points: 0,
+          correctCount: 0,
+          adjacentCount: 0,
+          settledCount: 0,
+        };
+        byUser.set(row.userId, entry);
+      }
+      entry.points += row.points;
+      entry.settledCount += 1;
+      if (row.status === 'CORRECT') entry.correctCount += 1;
+      if (row.status === 'ADJACENT') entry.adjacentCount += 1;
+    }
+    return [...byUser.values()];
   }
 
   function seedMatch(match: Omit<MatchInfo, 'lastSequence' | 'currentCycleNumber'>): void {
@@ -99,6 +134,10 @@ export function createInMemoryMatchStore(
       return matches.has(matchId);
     },
 
+    async getMatchSnapshot(matchId) {
+      return snapshotOf(matchId);
+    },
+
     async listMatchSnapshots() {
       return [...matches.keys()].map((id) => snapshotOf(id)!);
     },
@@ -123,7 +162,6 @@ export function createInMemoryMatchStore(
         return null;
       }
 
-      // Take a consistent point-in-time snapshot before any optional async delay.
       const matchCopy = { ...match };
       const playersCopy = (playersByMatch.get(matchId) ?? []).map((p) => ({ ...p }));
       const missedBallsCopy = balls
@@ -154,86 +192,204 @@ export function createInMemoryMatchStore(
       };
     },
 
+    async getUserPredictions(matchId, userId) {
+      return predictions
+        .filter((p) => p.matchId === matchId && p.userId === userId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .map((p) => ({ ...p }));
+    },
+
+    async getLeaderboardRows(matchId) {
+      return computeLeaderboardRows(matchId);
+    },
+
     async withMatchLock<T>(matchId: string, fn: (tx: MatchTransaction) => Promise<T>): Promise<T> {
       const prev = locks.get(matchId) ?? Promise.resolve();
-      const next = prev
-        .catch(() => undefined)
-        .then(async () => {
-          const matchBackup = matches.get(matchId) ? { ...matches.get(matchId)! } : null;
-          const ballCountBefore = balls.length;
-          const cyclesBackup = cycles.map((c) => ({ ...c }));
+      const next = prev.then(async () => {
+        const matchBackup = matches.get(matchId) ? { ...matches.get(matchId)! } : null;
+        const ballCountBefore = balls.length;
+        const cyclesBackup = cycles.map((c) => ({ ...c }));
+        const predictionsBackup = predictions.map((p) => ({ ...p }));
 
-          const tx: MatchTransaction = {
-            async getMatchSnapshot(id) {
-              await Promise.resolve();
-              return snapshotOf(id);
-            },
-            async startNextCycle(id, previousCycleId, nextCycleNumber) {
-              const prevCycle = cycles.find((c) => c.id === previousCycleId);
-              if (prevCycle && prevCycle.status === 'IN_PROGRESS') {
-                prevCycle.status = 'COMPLETED';
-                prevCycle.endedAt = new Date();
-              }
-              const match = matches.get(id)!;
-              match.currentCycleNumber = nextCycleNumber;
-              match.status = 'LIVE';
-              const created: CycleInfo = {
-                id: crypto.randomUUID(),
-                matchId: id,
-                cycleNumber: nextCycleNumber,
-                status: 'IN_PROGRESS',
-                winnerTeam: null,
-                resultSummary: null,
-                startedAt: new Date(),
-                endedAt: null,
-              };
-              cycles.push(created);
-              return { ...created };
-            },
-            async completeCycle(cycleId, result) {
-              const cycle = cycles.find((c) => c.id === cycleId)!;
-              cycle.status = 'COMPLETED';
-              cycle.winnerTeam = result.winnerTeam;
-              cycle.resultSummary = result.resultSummary;
-              cycle.endedAt = new Date();
-              return { ...cycle };
-            },
-            async incrementSequenceAndSetStatus(id, status) {
-              await Promise.resolve();
-              const match = matches.get(id)!;
-              match.lastSequence += 1;
-              match.status = status;
-              return match.lastSequence;
-            },
-            async createBall(data) {
-              if (normalized.failCreateBallWhen?.(data.sequence)) {
-                throw new Error(`Simulated DB write failure at sequence ${data.sequence}`);
-              }
-              if (balls.some((b) => b.matchId === data.matchId && b.sequence === data.sequence)) {
-                throw new Error(`Duplicate sequence ${data.sequence}`);
-              }
-              const created: BallRecord = {
-                id: crypto.randomUUID(),
-                ...data,
-                createdAt: new Date(),
-              };
-              balls.push(created);
-              return { ...created };
-            },
-          };
-
-          try {
-            return await fn(tx);
-          } catch (err) {
-            // Roll back in-memory mutations just like a PostgreSQL transaction rollback.
-            if (matchBackup) {
-              matches.set(matchId, matchBackup);
+        const tx: MatchTransaction = {
+          async getMatchSnapshot(id) {
+            await Promise.resolve();
+            return snapshotOf(id);
+          },
+          async startNextCycle(id, previousCycleId, nextCycleNumber) {
+            const prevCycle = cycles.find((c) => c.id === previousCycleId);
+            if (prevCycle && prevCycle.status === 'IN_PROGRESS') {
+              prevCycle.status = 'COMPLETED';
+              prevCycle.endedAt = new Date();
             }
-            balls.length = ballCountBefore;
-            cycles.splice(0, cycles.length, ...cyclesBackup);
-            throw err;
+            const match = matches.get(id)!;
+            match.currentCycleNumber = nextCycleNumber;
+            match.status = 'LIVE';
+            const created: CycleInfo = {
+              id: crypto.randomUUID(),
+              matchId: id,
+              cycleNumber: nextCycleNumber,
+              status: 'IN_PROGRESS',
+              winnerTeam: null,
+              resultSummary: null,
+              startedAt: new Date(),
+              endedAt: null,
+            };
+            cycles.push(created);
+            return { ...created };
+          },
+          async completeCycle(cycleId, result) {
+            const cycle = cycles.find((c) => c.id === cycleId)!;
+            cycle.status = 'COMPLETED';
+            cycle.winnerTeam = result.winnerTeam;
+            cycle.resultSummary = result.resultSummary;
+            cycle.endedAt = new Date();
+            return { ...cycle };
+          },
+          async incrementSequenceAndSetStatus(id, status) {
+            await Promise.resolve();
+            const match = matches.get(id)!;
+            match.lastSequence += 1;
+            match.status = status;
+            return match.lastSequence;
+          },
+          async createBall(data) {
+            if (normalized.failCreateBallWhen?.(data.sequence)) {
+              throw new Error(`Simulated DB write failure at sequence ${data.sequence}`);
+            }
+            if (balls.some((b) => b.matchId === data.matchId && b.sequence === data.sequence)) {
+              throw new Error(`Duplicate sequence ${data.sequence}`);
+            }
+            const created: BallRecord = {
+              id: crypto.randomUUID(),
+              ...data,
+              createdAt: new Date(),
+            };
+            balls.push(created);
+            return { ...created };
+          },
+          async findPrediction(userId, cycleId, innings, overNumber) {
+            const found = predictions.find(
+              (p) =>
+                p.userId === userId &&
+                p.cycleId === cycleId &&
+                p.innings === innings &&
+                p.overNumber === overNumber,
+            );
+            return found ? { ...found } : null;
+          },
+          async createPrediction(data) {
+            const duplicate = predictions.some(
+              (p) =>
+                p.userId === data.userId &&
+                p.cycleId === data.cycleId &&
+                p.innings === data.innings &&
+                p.overNumber === data.overNumber,
+            );
+            if (duplicate) {
+              throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+                code: 'P2002',
+                clientVersion: 'test',
+              });
+            }
+            const cycle = cycles.find((c) => c.id === data.cycleId);
+            const created: PredictionRecord = {
+              id: crypto.randomUUID(),
+              userId: data.userId,
+              matchId: data.matchId,
+              cycleId: data.cycleId,
+              cycleNumber: cycle?.cycleNumber ?? 1,
+              innings: data.innings,
+              overNumber: data.overNumber,
+              predictedBucket: data.predictedBucket,
+              actualRuns: null,
+              actualBucket: null,
+              points: 0,
+              status: 'PENDING',
+              createdAt: new Date(),
+              resolvedAt: null,
+            };
+            predictions.push(created);
+            return { ...created };
+          },
+          async listPendingPredictionsForOver(cycleId, innings, overNumber) {
+            return predictions
+              .filter(
+                (p) =>
+                  p.cycleId === cycleId &&
+                  p.innings === innings &&
+                  p.overNumber === overNumber &&
+                  p.status === 'PENDING',
+              )
+              .map((p) => ({ ...p }));
+          },
+          async settlePredictionIfPending(id, update) {
+            const row = predictions.find((p) => p.id === id);
+            if (!row || row.status !== 'PENDING') {
+              return false;
+            }
+            row.actualRuns = update.actualRuns;
+            row.actualBucket = update.actualBucket;
+            row.points = update.points;
+            row.status = update.status;
+            row.resolvedAt = update.resolvedAt;
+            return true;
+          },
+          async cancelPendingPredictionsForInnings(
+            cycleId,
+            innings,
+            partialOver,
+            resolvedAt = new Date(),
+          ) {
+            let count = 0;
+            for (const row of predictions) {
+              if (row.cycleId !== cycleId || row.innings !== innings || row.status !== 'PENDING') {
+                continue;
+              }
+              row.status = 'CANCELLED';
+              row.points = 0;
+              row.actualBucket = null;
+              row.actualRuns =
+                partialOver && row.overNumber === partialOver.overNumber
+                  ? partialOver.actualRuns
+                  : null;
+              row.resolvedAt = resolvedAt;
+              count += 1;
+            }
+            return count;
+          },
+          async cancelAllPendingPredictionsForCycle(cycleId, resolvedAt = new Date()) {
+            let count = 0;
+            for (const row of predictions) {
+              if (row.cycleId !== cycleId || row.status !== 'PENDING') {
+                continue;
+              }
+              row.status = 'CANCELLED';
+              row.points = 0;
+              row.actualBucket = null;
+              row.actualRuns = null;
+              row.resolvedAt = resolvedAt;
+              count += 1;
+            }
+            return count;
+          },
+          async getLeaderboardRows(id) {
+            return computeLeaderboardRows(id);
+          },
+        };
+
+        try {
+          return await fn(tx);
+        } catch (err) {
+          if (matchBackup) {
+            matches.set(matchId, matchBackup);
           }
-        });
+          balls.length = ballCountBefore;
+          cycles.splice(0, cycles.length, ...cyclesBackup);
+          predictions.splice(0, predictions.length, ...predictionsBackup);
+          throw err;
+        }
+      });
 
       const nextTail = next.then(
         () => undefined,
@@ -249,5 +405,14 @@ export function createInMemoryMatchStore(
     },
   };
 
-  return { matchStore, cycles, balls, seedMatch };
+  return {
+    matchStore,
+    cycles,
+    balls,
+    predictions,
+    seedMatch,
+    registerUserName(userId, name) {
+      userNames.set(userId, name);
+    },
+  };
 }

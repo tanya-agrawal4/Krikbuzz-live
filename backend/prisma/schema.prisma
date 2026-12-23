@@ -71,7 +71,9 @@ enum WicketType {
 enum PredictionStatus {
   PENDING   @map("pending")
   CORRECT   @map("correct")
+  ADJACENT  @map("adjacent")
   INCORRECT @map("incorrect")
+  CANCELLED @map("cancelled")
 
   @@map("prediction_status")
 }
@@ -188,22 +190,24 @@ model Ball {
 }
 
 model Prediction {
-  id            String           @id @default(cuid())
-  userId        String           @map("user_id")
-  matchId       String           @map("match_id")
-  cycleId       String           @map("cycle_id")
-  innings       Int
-  overNumber    Int              @map("over_number")
-  predictedRuns Int              @map("predicted_runs")
-  actualRuns    Int?             @map("actual_runs")
-  points        Int              @default(0)
-  status        PredictionStatus @default(PENDING)
-  resolvedAt    DateTime?        @map("resolved_at")
-  createdAt     DateTime         @default(now()) @map("created_at")
-  updatedAt     DateTime         @updatedAt @map("updated_at")
-  user          User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  match         Match            @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  cycle         MatchCycle       @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  id              String           @id @default(cuid())
+  userId          String           @map("user_id")
+  matchId         String           @map("match_id")
+  cycleId         String           @map("cycle_id")
+  innings         Int
+  overNumber      Int              @map("over_number")
+  predictedBucket String           @map("predicted_bucket")
+  predictedRuns   Int?             @map("predicted_runs")
+  actualRuns      Int?             @map("actual_runs")
+  actualBucket    String?          @map("actual_bucket")
+  points          Int              @default(0)
+  status          PredictionStatus @default(PENDING)
+  resolvedAt      DateTime?        @map("resolved_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match           Match            @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  cycle           MatchCycle       @relation(fields: [cycleId], references: [id], onDelete: Cascade)
 
   @@unique([userId, cycleId, innings, overNumber])
   @@index([cycleId, innings, overNumber, status])

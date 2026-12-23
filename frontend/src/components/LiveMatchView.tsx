@@ -12,12 +12,7 @@ interface LiveMatchViewProps {
   onNavigate: (view: AppView) => void;
 }
 
-const PLANNED_MODULES = [
-  { name: 'Ask AI Analyst', phase: 'Phase 6' },
-  { name: 'Over Predictions', phase: 'Phase 7' },
-  { name: 'Leaderboard', phase: 'Phase 7' },
-  { name: 'Live Fan Chat', phase: 'Phase 7' },
-];
+const PLANNED_MODULES = [{ name: 'Ask AI Analyst', phase: 'Phase 8' }];
 
 export function LiveMatchView({ match, onNavigate }: LiveMatchViewProps) {
   const { scorecard } = match;
@@ -213,6 +208,33 @@ export function LiveMatchView({ match, onNavigate }: LiveMatchViewProps) {
               <dd className="tabular-nums text-slate-200">{scorecard.legalBalls}</dd>
             </div>
           </dl>
+
+          <div className="mt-4 border-t border-[#1e2c45] pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                Fan Engagement
+              </p>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('predictions')}
+                  className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+                >
+                  Predictions
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('chat')}
+                  className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+                >
+                  Live Chat
+                </button>
+              </div>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-300">
+              Predict next-over totals for the leaderboard or join the AI-moderated match chat.
+            </p>
+          </div>
 
           <div className="mt-4 border-t border-[#1e2c45] pt-4">
             <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">

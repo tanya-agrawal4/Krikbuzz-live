@@ -1,8 +1,14 @@
 import type {
   AuthResponse,
+  ChatHistoryResponse,
+  LeaderboardResponse,
   MatchSummary,
+  PredictionBucket,
+  SendChatResponse,
   SerializedBall,
   SimulateBallResponse,
+  SubmitPredictionResponse,
+  UserPredictionsResponse,
 } from '../types/cricket';
 import { clientEnv } from './env';
 
@@ -130,5 +136,69 @@ export function simulateNextBall(matchId: string, token: string): Promise<Simula
   return apiRequest<SimulateBallResponse>(`/api/matches/${encodeURIComponent(matchId)}/simulate`, {
     method: 'POST',
     token,
+  });
+}
+
+export function fetchLeaderboard(
+  matchId: string,
+  signal?: AbortSignal,
+): Promise<LeaderboardResponse> {
+  return apiGet<LeaderboardResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/leaderboard`,
+    signal,
+  );
+}
+
+export function fetchUserPredictions(
+  matchId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<UserPredictionsResponse> {
+  return apiRequest<UserPredictionsResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+    {
+      method: 'GET',
+      token,
+      signal,
+    },
+  );
+}
+
+export function submitPrediction(
+  matchId: string,
+  token: string,
+  input: { innings: number; over: number; bucket: PredictionBucket },
+): Promise<SubmitPredictionResponse> {
+  return apiRequest<SubmitPredictionResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+    {
+      method: 'POST',
+      token,
+      body: input,
+    },
+  );
+}
+
+export function fetchChatHistory(
+  matchId: string,
+  limit = 50,
+  signal?: AbortSignal,
+): Promise<ChatHistoryResponse> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  return apiGet<ChatHistoryResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/chat?${params.toString()}`,
+    signal,
+  );
+}
+
+export function sendChatMessage(
+  matchId: string,
+  token: string,
+  text: string,
+): Promise<SendChatResponse> {
+  return apiRequest<SendChatResponse>(`/api/matches/${encodeURIComponent(matchId)}/chat`, {
+    method: 'POST',
+    token,
+    body: { text },
   });
 }

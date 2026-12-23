@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import type { RateLimitRequestHandler } from 'express-rate-limit';
 import type { AuthService } from '../services/authService.js';
+import type { ChatService } from '../services/chatService.js';
+import type { PredictionService } from '../services/predictionService.js';
 import type { SimulatorService } from '../services/simulatorService.js';
 import { createAuthRouter } from './auth.js';
 import { healthRouter } from './health.js';
@@ -9,6 +11,8 @@ import { createMatchesRouter } from './matches.js';
 export interface ApiRouterOptions {
   authService: AuthService;
   simulatorService: SimulatorService;
+  predictionService: PredictionService;
+  chatService: ChatService;
   signupLimiter: RateLimitRequestHandler;
   loginLimiter: RateLimitRequestHandler;
 }
@@ -30,6 +34,8 @@ export function createApiRouter(options: ApiRouterOptions): Router {
     createMatchesRouter({
       authService: options.authService,
       simulatorService: options.simulatorService,
+      predictionService: options.predictionService,
+      chatService: options.chatService,
     }),
   );
 

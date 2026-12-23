@@ -2,11 +2,15 @@ import type {
   BallExtraType,
   CycleStatus,
   MatchStatus,
+  PredictionStatus,
   PrismaClient,
   WicketType,
 } from '@prisma/client';
 import { DEMO_MATCH, DEMO_MATCH_ID, DEMO_PLAYERS } from '../cricket/demoMatch.js';
+import type { LeaderboardRowInput } from '../cricket/predictions.js';
 import type { BallRecord, CycleInfo, MatchInfo, PlayerInfo } from '../cricket/types.js';
+import type { ChatMessageRecord } from './chatService.js';
+import type { PredictionRecord } from './predictionService.js';
 
 export interface MatchSnapshot {
   match: MatchInfo;
@@ -36,6 +40,23 @@ export interface AppendBallData {
   commentary: string;
 }
 
+export interface CreatePredictionData {
+  userId: string;
+  matchId: string;
+  cycleId: string;
+  innings: number;
+  overNumber: number;
+  predictedBucket: string;
+}
+
+export interface SettlePredictionUpdate {
+  actualRuns: number;
+  actualBucket: string;
+  points: number;
+  status: Extract<PredictionStatus, 'CORRECT' | 'ADJACENT' | 'INCORRECT'>;
+  resolvedAt: Date;
+}
+
 export interface MatchTransaction {
   getMatchSnapshot(matchId: string): Promise<MatchSnapshot | null>;
   startNextCycle(
@@ -49,6 +70,27 @@ export interface MatchTransaction {
   ): Promise<CycleInfo>;
   incrementSequenceAndSetStatus(matchId: string, status: MatchStatus): Promise<number>;
   createBall(data: AppendBallData): Promise<BallRecord>;
+  findPrediction(
+    userId: string,
+    cycleId: string,
+    innings: number,
+    overNumber: number,
+  ): Promise<PredictionRecord | null>;
+  createPrediction(data: CreatePredictionData): Promise<PredictionRecord>;
+  listPendingPredictionsForOver(
+    cycleId: string,
+    innings: number,
+    overNumber: number,
+  ): Promise<PredictionRecord[]>;
+  settlePredictionIfPending(id: string, update: SettlePredictionUpdate): Promise<boolean>;
+  cancelPendingPredictionsForInnings(
+    cycleId: string,
+    innings: number,
+    partialOver?: { overNumber: number; actualRuns: number },
+    resolvedAt?: Date,
+  ): Promise<number>;
+  cancelAllPendingPredictionsForCycle(cycleId: string, resolvedAt?: Date): Promise<number>;
+  getLeaderboardRows(matchId: string): Promise<LeaderboardRowInput[]>;
 }
 
 export interface ReplayBundle {
@@ -61,19 +103,33 @@ export interface ReplayBundle {
   missedBalls: BallRecord[];
 }
 
+export interface CreateChatMessageData {
+  matchId: string;
+  userId: string;
+  content: string;
+}
+
 export interface MatchStore {
   ensureDemoMatch(): Promise<MatchSnapshot>;
   matchExists(matchId: string): Promise<boolean>;
+  getMatchSnapshot(matchId: string): Promise<MatchSnapshot | null>;
   listMatchSnapshots(): Promise<MatchSnapshot[]>;
   getBallsSince(
     matchId: string,
     sinceSequence: number,
   ): Promise<{ matchExists: boolean; players: PlayerInfo[]; balls: BallRecord[] }>;
   getReplayBundle(matchId: string, sinceSequence: number): Promise<ReplayBundle | null>;
+  getUserPredictions(matchId: string, userId: string): Promise<PredictionRecord[]>;
+  getLeaderboardRows(matchId: string): Promise<LeaderboardRowInput[]>;
+  createChatMessage(data: CreateChatMessageData): Promise<ChatMessageRecord>;
+  getRecentChatMessages(matchId: string, limit: number): Promise<ChatMessageRecord[]>;
   withMatchLock<T>(matchId: string, fn: (tx: MatchTransaction) => Promise<T>): Promise<T>;
 }
 
-type PrismaLike = Pick<PrismaClient, 'match' | 'matchCycle' | 'player' | 'ball' | '$queryRaw'>;
+type PrismaLike = Pick<
+  PrismaClient,
+  'match' | 'matchCycle' | 'player' | 'ball' | 'prediction' | '$queryRaw'
+>;
 
 async function loadSnapshot(db: PrismaLike, matchId: string): Promise<MatchSnapshot | null> {
   const match = await db.match.findUnique({ where: { id: matchId } });
@@ -106,6 +162,83 @@ async function loadSnapshot(db: PrismaLike, matchId: string): Promise<MatchSnaps
   });
 
   return { match, players, activeCycle, cycleBalls };
+}
+
+function toPredictionRecord(row: {
+  id: string;
+  userId: string;
+  matchId: string;
+  cycleId: string;
+  innings: number;
+  overNumber: number;
+  predictedBucket: string;
+  actualRuns: number | null;
+  actualBucket: string | null;
+  points: number;
+  status: PredictionStatus;
+  createdAt: Date;
+  resolvedAt: Date | null;
+  cycle: { cycleNumber: number };
+}): PredictionRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    matchId: row.matchId,
+    cycleId: row.cycleId,
+    cycleNumber: row.cycle.cycleNumber,
+    innings: row.innings,
+    overNumber: row.overNumber,
+    predictedBucket: row.predictedBucket,
+    actualRuns: row.actualRuns,
+    actualBucket: row.actualBucket,
+    points: row.points,
+    status: row.status,
+    createdAt: row.createdAt,
+    resolvedAt: row.resolvedAt,
+  };
+}
+
+async function queryLeaderboardRows(
+  db: PrismaLike,
+  matchId: string,
+): Promise<LeaderboardRowInput[]> {
+  const settled = await db.prediction.findMany({
+    where: {
+      matchId,
+      status: { in: ['CORRECT', 'ADJACENT', 'INCORRECT'] },
+    },
+    select: {
+      userId: true,
+      points: true,
+      status: true,
+      user: { select: { name: true } },
+    },
+  });
+
+  const byUser = new Map<string, LeaderboardRowInput>();
+  for (const row of settled) {
+    let entry = byUser.get(row.userId);
+    if (!entry) {
+      entry = {
+        userId: row.userId,
+        name: row.user.name,
+        points: 0,
+        correctCount: 0,
+        adjacentCount: 0,
+        settledCount: 0,
+      };
+      byUser.set(row.userId, entry);
+    }
+    entry.points += row.points;
+    entry.settledCount += 1;
+    if (row.status === 'CORRECT') {
+      entry.correctCount += 1;
+    } else if (row.status === 'ADJACENT') {
+      entry.adjacentCount += 1;
+    }
+  }
+
+  return [...byUser.values()];
 }
 
 function createPrismaTransactionAdapter(tx: PrismaLike): MatchTransaction {
@@ -161,6 +294,126 @@ function createPrismaTransactionAdapter(tx: PrismaLike): MatchTransaction {
     createBall(data) {
       return tx.ball.create({ data });
     },
+
+    async findPrediction(userId, cycleId, innings, overNumber) {
+      const row = await tx.prediction.findUnique({
+        where: {
+          userId_cycleId_innings_overNumber: {
+            userId,
+            cycleId,
+            innings,
+            overNumber,
+          },
+        },
+        include: { cycle: { select: { cycleNumber: true } } },
+      });
+      return row ? toPredictionRecord(row) : null;
+    },
+
+    async createPrediction(data) {
+      const row = await tx.prediction.create({
+        data: {
+          userId: data.userId,
+          matchId: data.matchId,
+          cycleId: data.cycleId,
+          innings: data.innings,
+          overNumber: data.overNumber,
+          predictedBucket: data.predictedBucket,
+          status: 'PENDING',
+          points: 0,
+        },
+        include: { cycle: { select: { cycleNumber: true } } },
+      });
+      return toPredictionRecord(row);
+    },
+
+    async listPendingPredictionsForOver(cycleId, innings, overNumber) {
+      const rows = await tx.prediction.findMany({
+        where: {
+          cycleId,
+          innings,
+          overNumber,
+          status: 'PENDING',
+        },
+        include: { cycle: { select: { cycleNumber: true } } },
+      });
+      return rows.map(toPredictionRecord);
+    },
+
+    async settlePredictionIfPending(id, update) {
+      const result = await tx.prediction.updateMany({
+        where: { id, status: 'PENDING' },
+        data: {
+          actualRuns: update.actualRuns,
+          actualBucket: update.actualBucket,
+          points: update.points,
+          status: update.status,
+          resolvedAt: update.resolvedAt,
+        },
+      });
+      return result.count > 0;
+    },
+
+    async cancelPendingPredictionsForInnings(
+      cycleId,
+      innings,
+      partialOver,
+      resolvedAt = new Date(),
+    ) {
+      let count = 0;
+      if (partialOver) {
+        const partial = await tx.prediction.updateMany({
+          where: {
+            cycleId,
+            innings,
+            overNumber: partialOver.overNumber,
+            status: 'PENDING',
+          },
+          data: {
+            status: 'CANCELLED',
+            actualRuns: partialOver.actualRuns,
+            actualBucket: null,
+            points: 0,
+            resolvedAt,
+          },
+        });
+        count += partial.count;
+      }
+
+      const rest = await tx.prediction.updateMany({
+        where: {
+          cycleId,
+          innings,
+          status: 'PENDING',
+        },
+        data: {
+          status: 'CANCELLED',
+          actualRuns: null,
+          actualBucket: null,
+          points: 0,
+          resolvedAt,
+        },
+      });
+      return count + rest.count;
+    },
+
+    async cancelAllPendingPredictionsForCycle(cycleId, resolvedAt = new Date()) {
+      const result = await tx.prediction.updateMany({
+        where: { cycleId, status: 'PENDING' },
+        data: {
+          status: 'CANCELLED',
+          actualRuns: null,
+          actualBucket: null,
+          points: 0,
+          resolvedAt,
+        },
+      });
+      return result.count;
+    },
+
+    getLeaderboardRows(matchId) {
+      return queryLeaderboardRows(tx, matchId);
+    },
   };
 }
 
@@ -210,6 +463,64 @@ export function createPrismaMatchStore(prisma: PrismaClient): MatchStore {
         select: { id: true },
       });
       return found !== null;
+    },
+
+    getMatchSnapshot(matchId) {
+      return loadSnapshot(prisma, matchId);
+    },
+
+    async getUserPredictions(matchId, userId) {
+      const rows = await prisma.prediction.findMany({
+        where: { matchId, userId },
+        include: { cycle: { select: { cycleNumber: true } } },
+        orderBy: [{ createdAt: 'desc' }],
+        take: 100,
+      });
+      return rows.map(toPredictionRecord);
+    },
+
+    getLeaderboardRows(matchId) {
+      return queryLeaderboardRows(prisma, matchId);
+    },
+
+    async createChatMessage(data) {
+      const row = await prisma.chatMessage.create({
+        data: {
+          matchId: data.matchId,
+          userId: data.userId,
+          content: data.content,
+        },
+        include: {
+          user: { select: { name: true } },
+        },
+      });
+      return {
+        id: row.id,
+        matchId: row.matchId,
+        userId: row.userId,
+        userName: row.user.name,
+        content: row.content,
+        createdAt: row.createdAt,
+      };
+    },
+
+    async getRecentChatMessages(matchId, limit) {
+      const rows = await prisma.chatMessage.findMany({
+        where: { matchId },
+        include: {
+          user: { select: { name: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+      });
+      return rows.reverse().map((row) => ({
+        id: row.id,
+        matchId: row.matchId,
+        userId: row.userId,
+        userName: row.user.name,
+        content: row.content,
+        createdAt: row.createdAt,
+      }));
     },
 
     async listMatchSnapshots() {

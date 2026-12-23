@@ -3,6 +3,8 @@ import { createAppWithContext } from './app.js';
 import { getEnv } from './config/env.js';
 import { DEMO_MATCH_ID } from './cricket/demoMatch.js';
 import { disconnectPrisma, getPrismaClient } from './db/prisma.js';
+import { createAiModerator } from './services/aiModerator.js';
+import { createChatRateLimiter } from './services/chatRateLimiter.js';
 import { createPrismaMatchStore } from './services/matchStore.js';
 import { createMatchSocketServer } from './ws/matchSocketServer.js';
 
@@ -30,6 +32,19 @@ async function bootstrapSimulator(
 function startServer(): void {
   const env = getEnv();
   const matchStore = createPrismaMatchStore(getPrismaClient());
+  const chatModerator = createAiModerator({
+    provider: env.AI_PROVIDER,
+    geminiApiKey: env.GEMINI_API_KEY,
+    geminiModel: env.GEMINI_MODEL,
+    groqApiKey: env.GROQ_API_KEY,
+    groqModel: env.GROQ_MODEL,
+    timeoutMs: env.AI_TIMEOUT_MS,
+  });
+  const chatRateLimiter = createChatRateLimiter({
+    windowMs: env.CHAT_RATE_LIMIT_WINDOW_MS,
+    maxMessages: env.CHAT_RATE_LIMIT_MAX,
+  });
+
   const { app, simulatorService, deliveryEvents } = createAppWithContext({
     corsOrigin: env.CORS_ORIGIN,
     logLevel: env.NODE_ENV === 'test' ? 'silent' : env.LOG_LEVEL,
@@ -37,6 +52,10 @@ function startServer(): void {
     jwtExpiresIn: env.JWT_EXPIRES_IN,
     bcryptRounds: env.BCRYPT_ROUNDS,
     matchStore,
+    chatConfig: {
+      moderator: chatModerator,
+      rateLimiter: chatRateLimiter,
+    },
     authRateLimit: {
       windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
       signupMax: env.AUTH_SIGNUP_RATE_LIMIT_MAX,

@@ -60,7 +60,9 @@ Defined in `backend/prisma/schema.prisma` with initial migration SQL at `backend
 
 - **Endpoint**: `/ws?matchId=<id>&since=<seq>` served by the native `ws` package attached to the same HTTP server as Express (`src/ws/matchSocketServer.ts`).
 - **Validation & isolation**: HTTP upgrade rejects wrong paths (`404`), invalid `matchId`/`since` (`400`), and unknown matches (`404`). Subscriptions are stored in `clientsByMatch` so broadcasts never cross matches.
-- **Message contract**: Every delivery message is JSON containing `type: "ball"`, monotonic `seq`, `matchId`, `cycleId`, `cycleNumber`, `cycleStarted`, `sentAt`, serialized `ball`, and computed `scorecard`.
+- **Message contracts**:
+  - Delivery broadcast: `{ type: "ball", seq, matchId, cycleId, cycleNumber, cycleStarted, sentAt, ball, scorecard }`.
+  - Leaderboard broadcast (Phase 6): `{ type: "leaderboard", matchId, sentAt, leaderboard, settledOver? }` — emitted strictly after settlement commits and kept separate from ball `seq` so ball replay/gap logic is unaffected.
 - **Post-commit guarantee**: `matchSocketServer` subscribes only to `deliveryEvents.onCommitted`, which fires after the database transaction commits. Failed/rolled-back transactions never broadcast.
 - **Race-free reconnection replay**:
   1. New socket registers with `isReplaying: true` and `lastSentSeq = since` _before_ querying the database so concurrent live commits are captured in `client.buffer`.
@@ -78,8 +80,26 @@ Defined in `backend/prisma/schema.prisma` with initial migration SQL at `backend
 - **Centralized errors (`src/middleware/errorHandler.ts`)**: Consistent `{ error: { code, message, details? } }` responses.
 - **Health contract**: `GET /api/health` returns exact `{"status":"ok"}`.
 
-## Planned Subsystems (Phases 5+)
+## Predictions & Live Leaderboard (Phase 6)
 
-- **Match Centre UI**: Live scoreboard, ball-by-ball feed, scorecard, auth flows, and charts using `useMatchSocket`.
+- **Pure scoring (`src/cricket/predictions.ts`)**:
+  - Buckets: `"0-5"`, `"6-10"`, `"11+"` scored against total runs in the over (including wides, no-balls, byes, and leg-byes).
+  - Scoring: `10` points exact bucket (`CORRECT`), `3` points adjacent bucket (`ADJACENT`), `0` points otherwise (`INCORRECT`).
+  - Target over recommendation (`computeTargetOver`) is computed solely on the backend from trusted match state; the frontend clock is never trusted.
+- **Race-free acceptance & over-start locking**:
+  - Both `POST /api/matches/:id/predictions` and `simulateNextBall` execute inside `matchStore.withMatchLock(matchId, ...)` (PostgreSQL `SELECT ... FOR UPDATE`).
+  - Any delivery for an over (including an illegal delivery like a wide or no-ball) immediately locks that over against new predictions (`409 OVER_LOCKED`).
+  - Unique constraint `@@unique([userId, cycleId, innings, overNumber])` guarantees at most one prediction per fan per over and match cycle even under simultaneous duplicate requests.
+- **Idempotent settlement & partial/unplayed over policy**:
+  - When an over reaches 6 legal balls, `PENDING` predictions for that `(cycleId, innings, overNumber)` are settled inside the same DB transaction via conditional updates (`WHERE status = 'PENDING'`), preventing double scoring.
+  - If an innings ends **before a full over is completed** (e.g., all out or chase finished mid-over), pending predictions for that incomplete over are marked `CANCELLED` (`points = 0`, `actualRuns` recorded for transparency) and never scored.
+  - Any pending predictions for **unplayed overs** remaining in an ended innings or completed cycle are also marked `CANCELLED` (`points = 0`, `actualRuns = null`).
+  - If an innings ends on the 6th legal ball of an over, that completed over settles normally before later unplayed overs are cancelled.
+- **Leaderboard & tie-breaking**:
+  - Derived strictly from settled prediction points accumulated across **all cycles** of the match.
+  - Deterministic sort order: `points DESC`, `correctCount DESC`, `adjacentCount DESC`, `name ASC` (case-insensitive), `userId ASC`.
+
+## Planned Subsystems (Phases 7+)
+
 - **AI Service Abstraction**: Configurable Gemini / Groq provider grounded strictly in persisted match context.
-- **Fan Chat, Predictions & Leaderboard**: Real-time chat and over-by-over run predictions.
+- **Live Fan Chat**: Real-time persisted match chat room.

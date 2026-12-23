@@ -7,9 +7,13 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { createAuthRateLimiter } from './middleware/rateLimit.js';
 import { createRequestLogger } from './middleware/requestLogger.js';
 import { createApiRouter } from './routes/index.js';
+import { createAiModerator, type AiModerator } from './services/aiModerator.js';
 import { createAuthService, type AuthService } from './services/authService.js';
+import { createChatRateLimiter, type ChatRateLimiter } from './services/chatRateLimiter.js';
+import { createChatService, type ChatService } from './services/chatService.js';
 import { createDeliveryEventBus, type DeliveryEventBus } from './services/deliveryEvents.js';
 import { createPrismaMatchStore, type MatchStore } from './services/matchStore.js';
+import { createPredictionService, type PredictionService } from './services/predictionService.js';
 import { createSimulatorService, type SimulatorService } from './services/simulatorService.js';
 import { createPrismaUserStore, type UserStore } from './services/userStore.js';
 
@@ -17,6 +21,13 @@ export interface AppRateLimitConfig {
   windowMs?: number;
   signupMax?: number;
   loginMax?: number;
+}
+
+export interface ChatConfig {
+  windowMs?: number;
+  maxMessages?: number;
+  rateLimiter?: ChatRateLimiter;
+  moderator?: AiModerator;
 }
 
 export interface AppOptions {
@@ -30,6 +41,9 @@ export interface AppOptions {
   matchStore?: MatchStore;
   deliveryEvents?: DeliveryEventBus;
   simulatorService?: SimulatorService;
+  predictionService?: PredictionService;
+  chatService?: ChatService;
+  chatConfig?: ChatConfig;
   authRateLimit?: AppRateLimitConfig;
 }
 
@@ -38,6 +52,8 @@ export interface AppContext {
   authService: AuthService;
   deliveryEvents: DeliveryEventBus;
   simulatorService: SimulatorService;
+  predictionService: PredictionService;
+  chatService: ChatService;
 }
 
 export function createAppWithContext(options: AppOptions = {}): AppContext {
@@ -62,6 +78,34 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
     createSimulatorService({
       matchStore,
       deliveryEvents,
+    });
+  const predictionService = options.predictionService ?? createPredictionService(matchStore);
+
+  const chatModerator =
+    options.chatConfig?.moderator ??
+    createAiModerator({
+      provider: process.env.AI_PROVIDER === 'groq' ? 'groq' : 'gemini',
+      geminiApiKey: process.env.GEMINI_API_KEY,
+      geminiModel: process.env.GEMINI_MODEL,
+      groqApiKey: process.env.GROQ_API_KEY,
+      groqModel: process.env.GROQ_MODEL,
+      timeoutMs: process.env.AI_TIMEOUT_MS ? Number(process.env.AI_TIMEOUT_MS) : 5000,
+    });
+
+  const chatRateLimiter =
+    options.chatConfig?.rateLimiter ??
+    createChatRateLimiter({
+      windowMs: options.chatConfig?.windowMs ?? 10_000,
+      maxMessages: options.chatConfig?.maxMessages ?? 5,
+    });
+
+  const chatService =
+    options.chatService ??
+    createChatService({
+      matchStore,
+      deliveryEvents,
+      moderator: chatModerator,
+      rateLimiter: chatRateLimiter,
     });
 
   const windowMs = options.authRateLimit?.windowMs ?? 15 * 60 * 1000;
@@ -98,6 +142,8 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
     createApiRouter({
       authService,
       simulatorService,
+      predictionService,
+      chatService,
       signupLimiter,
       loginLimiter,
     }),
@@ -106,7 +152,7 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
   app.use(notFoundHandler);
   app.use(errorHandler);
 
-  return { app, authService, deliveryEvents, simulatorService };
+  return { app, authService, deliveryEvents, simulatorService, predictionService, chatService };
 }
 
 export function createApp(options: AppOptions = {}): Express {

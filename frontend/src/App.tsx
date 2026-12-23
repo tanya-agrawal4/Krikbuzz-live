@@ -2,21 +2,38 @@ import { useCallback, useEffect, useState } from 'react';
 import { AdminView } from './components/AdminView';
 import { AuthView } from './components/AuthView';
 import { BallFeedView } from './components/BallFeedView';
+import { ChatPanel } from './components/ChatPanel';
 import { Header } from './components/Header';
 import { LiveMatchView } from './components/LiveMatchView';
+import { PredictionsView } from './components/PredictionsView';
 import { ScoreboardHero } from './components/ScoreboardHero';
 import { ScorecardView } from './components/ScorecardView';
 import { StickyScoreBar } from './components/StickyScoreBar';
 import { useAuth } from './hooks/useAuth';
-import { useMatchSocket, type BallSocketMessage } from './hooks/useMatchSocket';
-import { fetchMatchBalls, fetchMatches } from './lib/api';
+import {
+  useMatchSocket,
+  type BallSocketMessage,
+  type ChatSocketMessage,
+  type LeaderboardSocketMessage,
+} from './hooks/useMatchSocket';
+import {
+  fetchChatHistory,
+  fetchLeaderboard,
+  fetchMatchBalls,
+  fetchMatches,
+  fetchUserPredictions,
+} from './lib/api';
 import type {
   AppView,
   AuthResponse,
+  ChatMessageItem,
+  LeaderboardEntry,
   MatchScorecard,
   MatchSummary,
+  PredictionItem,
   SerializedBall,
   SimulateBallResponse,
+  TargetOverInfo,
 } from './types/cricket';
 
 function mergeBalls(existing: SerializedBall[], incoming: SerializedBall[]): SerializedBall[] {
@@ -28,6 +45,25 @@ function mergeBalls(existing: SerializedBall[], incoming: SerializedBall[]): Ser
     bySeq.set(ball.sequence, ball);
   }
   return [...bySeq.values()].sort((a, b) => a.sequence - b.sequence);
+}
+
+function mergeChatMessages(
+  existing: ChatMessageItem[],
+  incoming: ChatMessageItem[],
+): ChatMessageItem[] {
+  const byId = new Map<string, ChatMessageItem>();
+  for (const msg of existing) {
+    byId.set(msg.id, msg);
+  }
+  for (const msg of incoming) {
+    byId.set(msg.id, msg);
+  }
+  return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+function upsertPrediction(list: PredictionItem[], item: PredictionItem): PredictionItem[] {
+  const filtered = list.filter((existing) => existing.id !== item.id);
+  return [item, ...filtered];
 }
 
 export function App() {
@@ -42,6 +78,16 @@ export function App() {
   const [balls, setBalls] = useState<SerializedBall[]>([]);
   const [loadingBalls, setLoadingBalls] = useState<boolean>(false);
   const [ballsError, setBallsError] = useState<string | null>(null);
+
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [predictions, setPredictions] = useState<PredictionItem[]>([]);
+  const [targetOver, setTargetOver] = useState<TargetOverInfo | null>(null);
+  const [loadingPredictions, setLoadingPredictions] = useState<boolean>(false);
+  const [predictionsError, setPredictionsError] = useState<string | null>(null);
+
+  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
+  const [loadingChat, setLoadingChat] = useState<boolean>(false);
+  const [chatError, setChatError] = useState<string | null>(null);
 
   const loadInitialMatch = useCallback(async (signal?: AbortSignal) => {
     setLoadingMatch(true);
@@ -83,6 +129,55 @@ export function App() {
     }
   }, []);
 
+  const loadPredictionsAndLeaderboard = useCallback(
+    async (matchId: string, authToken: string | null, signal?: AbortSignal) => {
+      setLoadingPredictions(true);
+      setPredictionsError(null);
+      try {
+        const boardPromise = fetchLeaderboard(matchId, signal);
+        const predsPromise = authToken
+          ? fetchUserPredictions(matchId, authToken, signal).catch(() => null)
+          : Promise.resolve(null);
+
+        const [boardData, predsData] = await Promise.all([boardPromise, predsPromise]);
+        if (signal?.aborted) return;
+
+        setLeaderboard(boardData.leaderboard);
+        setTargetOver(predsData?.targetOver ?? boardData.targetOver);
+        if (predsData) {
+          setPredictions(predsData.predictions);
+        } else if (!authToken) {
+          setPredictions([]);
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        setPredictionsError(err instanceof Error ? err.message : 'Unable to load leaderboard');
+      } finally {
+        if (!signal?.aborted) {
+          setLoadingPredictions(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const loadChatHistory = useCallback(async (matchId: string, signal?: AbortSignal) => {
+    setLoadingChat(true);
+    setChatError(null);
+    try {
+      const data = await fetchChatHistory(matchId, 50, signal);
+      if (signal?.aborted) return;
+      setChatMessages((prev) => mergeChatMessages(data.messages, prev));
+    } catch (err) {
+      if (signal?.aborted) return;
+      setChatError(err instanceof Error ? err.message : 'Unable to load chat history');
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingChat(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     void loadInitialMatch(controller.signal);
@@ -98,27 +193,89 @@ export function App() {
     return () => controller.abort();
   }, [activeView, match?.id, loadBallHistory]);
 
-  const handleBallMessage = useCallback((message: BallSocketMessage) => {
-    const incomingBall = message.ball as SerializedBall;
-    const incomingScorecard = message.scorecard as unknown as MatchScorecard;
+  useEffect(() => {
+    if (activeView !== 'predictions' || !match?.id) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadPredictionsAndLeaderboard(match.id, token, controller.signal);
+    return () => controller.abort();
+  }, [activeView, match?.id, token, loadPredictionsAndLeaderboard]);
 
-    setMatch((prev) => {
-      if (!prev || prev.id !== message.matchId) {
-        return prev;
-      }
-      if (message.seq <= prev.lastSequence) {
-        return prev;
-      }
-      return {
-        ...prev,
-        status: 'LIVE',
-        currentCycleNumber: message.cycleNumber,
-        lastSequence: message.seq,
-        scorecard: incomingScorecard,
-      };
-    });
+  useEffect(() => {
+    if (activeView !== 'chat' || !match?.id) {
+      return;
+    }
+    const controller = new AbortController();
+    void loadChatHistory(match.id, controller.signal);
+    return () => controller.abort();
+  }, [activeView, match?.id, loadChatHistory]);
 
-    setBalls((prev) => mergeBalls(prev, [incomingBall]));
+  const handleBallMessage = useCallback(
+    (message: BallSocketMessage) => {
+      const incomingBall = message.ball as SerializedBall;
+      const incomingScorecard = message.scorecard as unknown as MatchScorecard;
+
+      setMatch((prev) => {
+        if (!prev || prev.id !== message.matchId) {
+          return prev;
+        }
+        if (message.seq <= prev.lastSequence) {
+          return prev;
+        }
+        return {
+          ...prev,
+          status: 'LIVE',
+          currentCycleNumber: message.cycleNumber,
+          lastSequence: message.seq,
+          scorecard: incomingScorecard,
+        };
+      });
+
+      setBalls((prev) => mergeBalls(prev, [incomingBall]));
+
+      setTargetOver((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        if (
+          prev.cycleId === message.cycleId &&
+          prev.innings === incomingBall.innings &&
+          prev.over === incomingBall.overNumber
+        ) {
+          return { ...prev, isOpen: false };
+        }
+        return prev;
+      });
+
+      if (activeView === 'predictions' && message.cycleStarted) {
+        void loadPredictionsAndLeaderboard(message.matchId, token);
+      }
+    },
+    [activeView, loadPredictionsAndLeaderboard, token],
+  );
+
+  const handleLeaderboardMessage = useCallback(
+    (message: LeaderboardSocketMessage) => {
+      setLeaderboard(message.leaderboard);
+      if (match?.id && token && activeView === 'predictions') {
+        void fetchUserPredictions(match.id, token)
+          .then((predsData) => {
+            setPredictions(predsData.predictions);
+            if (predsData.targetOver) {
+              setTargetOver(predsData.targetOver);
+            }
+          })
+          .catch(() => {
+            // Keep existing prediction rows visible on transient refresh failures.
+          });
+      }
+    },
+    [match?.id, token, activeView],
+  );
+
+  const handleChatSocketMessage = useCallback((event: ChatSocketMessage) => {
+    setChatMessages((prev) => mergeChatMessages(prev, [event.message]));
   }, []);
 
   const socket = useMatchSocket({
@@ -126,6 +283,8 @@ export function App() {
     initialSince: initialSeq,
     enabled: Boolean(match),
     onBall: handleBallMessage,
+    onLeaderboard: handleLeaderboardMessage,
+    onChat: handleChatSocketMessage,
   });
 
   const handleSimulated = useCallback((result: SimulateBallResponse) => {
@@ -145,6 +304,20 @@ export function App() {
     setBalls((prev) => mergeBalls(prev, [result.ball]));
   }, []);
 
+  const handlePredictionSubmitted = useCallback(
+    (prediction: PredictionItem, nextTarget: TargetOverInfo | null) => {
+      setPredictions((prev) => upsertPrediction(prev, prediction));
+      if (nextTarget) {
+        setTargetOver(nextTarget);
+      }
+    },
+    [],
+  );
+
+  const handleChatMessageSent = useCallback((message: ChatMessageItem) => {
+    setChatMessages((prev) => mergeChatMessages(prev, [message]));
+  }, []);
+
   const handleAuthSuccess = useCallback(
     (auth: AuthResponse) => {
       setSession(auth);
@@ -155,6 +328,7 @@ export function App() {
 
   const handleLogout = useCallback(() => {
     logout();
+    setPredictions([]);
     if (activeView === 'admin') {
       setActiveView('live');
     }
@@ -163,6 +337,7 @@ export function App() {
   const handleAuthExpired = useCallback(
     (message: string) => {
       expireSession(message);
+      setPredictions([]);
       setActiveView('signin');
     },
     [expireSession],
@@ -179,7 +354,11 @@ export function App() {
   );
 
   const showMatchContent =
-    activeView === 'live' || activeView === 'scorecard' || activeView === 'feed';
+    activeView === 'live' ||
+    activeView === 'scorecard' ||
+    activeView === 'feed' ||
+    activeView === 'predictions' ||
+    activeView === 'chat';
 
   return (
     <div className="min-h-screen bg-[#0b1220] text-[#f1f5f9]">
@@ -287,6 +466,39 @@ export function App() {
                     loading={loadingBalls}
                     error={ballsError}
                     onRetry={() => void loadBallHistory(match.id)}
+                  />
+                )}
+
+                {activeView === 'predictions' && (
+                  <PredictionsView
+                    match={match}
+                    user={user}
+                    token={token}
+                    targetOver={targetOver}
+                    predictions={predictions}
+                    leaderboard={leaderboard}
+                    loading={loadingPredictions}
+                    error={predictionsError}
+                    onRetry={() => void loadPredictionsAndLeaderboard(match.id, token)}
+                    onSubmitted={handlePredictionSubmitted}
+                    onAuthExpired={handleAuthExpired}
+                    onNavigateSignIn={() => setActiveView('signin')}
+                  />
+                )}
+
+                {activeView === 'chat' && (
+                  <ChatPanel
+                    match={match}
+                    user={user}
+                    token={token}
+                    socketStatus={socket.status}
+                    messages={chatMessages}
+                    loading={loadingChat}
+                    error={chatError}
+                    onRetry={() => void loadChatHistory(match.id)}
+                    onMessageSent={handleChatMessageSent}
+                    onAuthExpired={handleAuthExpired}
+                    onNavigateSignIn={() => setActiveView('signin')}
                   />
                 )}
               </div>

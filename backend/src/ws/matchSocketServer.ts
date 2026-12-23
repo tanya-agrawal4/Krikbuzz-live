@@ -2,12 +2,14 @@ import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { computeCycleState, serializeBall } from '../cricket/engine.js';
+import type { LeaderboardEntry, LeaderboardUpdatedEvent } from '../cricket/predictions.js';
 import type {
   BallRecord,
   DeliveryCommittedEvent,
   MatchScorecard,
   SerializedBall,
 } from '../cricket/types.js';
+import type { SerializedChatMessage } from '../services/chatService.js';
 import type { DeliveryEventBus } from '../services/deliveryEvents.js';
 import type { MatchStore, ReplayBundle } from '../services/matchStore.js';
 
@@ -21,6 +23,21 @@ export interface BallBroadcastMessage {
   sentAt: number;
   ball: SerializedBall;
   scorecard: MatchScorecard;
+}
+
+export interface LeaderboardBroadcastMessage {
+  type: 'leaderboard';
+  matchId: string;
+  sentAt: number;
+  leaderboard: LeaderboardEntry[];
+  settledOver?: LeaderboardUpdatedEvent['settledOver'];
+}
+
+export interface ChatBroadcastMessage {
+  type: 'chat';
+  matchId: string;
+  sentAt: number;
+  message: SerializedChatMessage;
 }
 
 export interface MatchSocketServerOptions {
@@ -427,6 +444,77 @@ export function createMatchSocketServer(options: MatchSocketServerOptions): Matc
     }
   });
 
+  const unsubscribeLeaderboard = deliveryEvents.onLeaderboardUpdated((event) => {
+    const matchClients = clientsByMatch.get(event.matchId);
+    if (!matchClients || matchClients.size === 0) {
+      return;
+    }
+
+    const message: LeaderboardBroadcastMessage = {
+      type: 'leaderboard',
+      matchId: event.matchId,
+      sentAt: Date.now(),
+      leaderboard: event.leaderboard,
+      settledOver: event.settledOver,
+    };
+    const serialized = JSON.stringify(message);
+
+    for (const client of [...matchClients]) {
+      if (client.closed || client.ws.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+      if (client.ws.bufferedAmount > maxBufferedBytes) {
+        terminateClient(client);
+        continue;
+      }
+      try {
+        // Leaderboard messages do not carry or alter ball sequence numbers.
+        client.ws.send(serialized, (err) => {
+          if (err) {
+            terminateClient(client);
+          }
+        });
+      } catch {
+        terminateClient(client);
+      }
+    }
+  });
+
+  const unsubscribeChat = deliveryEvents.onChatMessage((event) => {
+    const matchClients = clientsByMatch.get(event.matchId);
+    if (!matchClients || matchClients.size === 0) {
+      return;
+    }
+
+    const message: ChatBroadcastMessage = {
+      type: 'chat',
+      matchId: event.matchId,
+      sentAt: Date.now(),
+      message: event.message,
+    };
+    const serialized = JSON.stringify(message);
+
+    // Chat messages are isolated to clients subscribed to event.matchId and never alter ball seq.
+    for (const client of [...matchClients]) {
+      if (client.closed || client.ws.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+      if (client.ws.bufferedAmount > maxBufferedBytes) {
+        terminateClient(client);
+        continue;
+      }
+      try {
+        client.ws.send(serialized, (err) => {
+          if (err) {
+            terminateClient(client);
+          }
+        });
+      } catch {
+        terminateClient(client);
+      }
+    }
+  });
+
   const heartbeatTimer = setInterval(() => {
     for (const client of [...allClients]) {
       if (!client.isAlive) {
@@ -455,6 +543,8 @@ export function createMatchSocketServer(options: MatchSocketServerOptions): Matc
       isClosing = true;
       clearInterval(heartbeatTimer);
       unsubscribe();
+      unsubscribeLeaderboard();
+      unsubscribeChat();
       server.off('upgrade', handleUpgrade);
 
       for (const client of [...allClients]) {

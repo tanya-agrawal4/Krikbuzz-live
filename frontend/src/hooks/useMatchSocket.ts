@@ -33,6 +33,45 @@ export interface BallSocketMessage {
   scorecard: Record<string, unknown>;
 }
 
+export interface LeaderboardSocketMessage {
+  type: 'leaderboard';
+  matchId: string;
+  sentAt: number;
+  leaderboard: Array<{
+    rank: number;
+    userId: string;
+    name: string;
+    points: number;
+    correctCount: number;
+    adjacentCount: number;
+    settledCount: number;
+  }>;
+  settledOver?: {
+    cycleId: string;
+    cycleNumber: number;
+    innings: 1 | 2;
+    over: number;
+    actualRuns: number;
+    actualBucket: '0-5' | '6-10' | '11+';
+    settledCount: number;
+    cancelledCount: number;
+  };
+}
+
+export interface ChatSocketMessage {
+  type: 'chat';
+  matchId: string;
+  sentAt: number;
+  message: {
+    id: string;
+    matchId: string;
+    userId: string;
+    userName: string;
+    text: string;
+    createdAt: string;
+  };
+}
+
 export interface UseMatchSocketOptions {
   matchId: string | null;
   initialSince?: number;
@@ -41,6 +80,8 @@ export interface UseMatchSocketOptions {
   baseRetryDelayMs?: number;
   maxRetryDelayMs?: number;
   onBall?: (message: BallSocketMessage) => void;
+  onLeaderboard?: (message: LeaderboardSocketMessage) => void;
+  onChat?: (message: ChatSocketMessage) => void;
 }
 
 export interface UseMatchSocketResult {
@@ -94,6 +135,32 @@ function isBallMessage(value: unknown): value is BallSocketMessage {
   );
 }
 
+function isLeaderboardMessage(value: unknown): value is LeaderboardSocketMessage {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<LeaderboardSocketMessage>;
+  return (
+    candidate.type === 'leaderboard' &&
+    typeof candidate.matchId === 'string' &&
+    Array.isArray(candidate.leaderboard)
+  );
+}
+
+function isChatMessage(value: unknown): value is ChatSocketMessage {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<ChatSocketMessage>;
+  return (
+    candidate.type === 'chat' &&
+    typeof candidate.matchId === 'string' &&
+    Boolean(candidate.message) &&
+    typeof candidate.message?.id === 'string' &&
+    typeof candidate.message?.text === 'string'
+  );
+}
+
 export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketResult {
   const {
     matchId,
@@ -103,6 +170,8 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
     baseRetryDelayMs = 500,
     maxRetryDelayMs = 15_000,
     onBall,
+    onLeaderboard,
+    onChat,
   } = options;
 
   const [status, setStatus] = useState<MatchSocketStatus>('idle');
@@ -115,6 +184,10 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
   const lastSeqRef = useRef<number>(initialSince);
   const onBallRef = useRef(onBall);
   onBallRef.current = onBall;
+  const onLeaderboardRef = useRef(onLeaderboard);
+  onLeaderboardRef.current = onLeaderboard;
+  const onChatRef = useRef(onChat);
+  onChatRef.current = onChat;
 
   useEffect(() => {
     lastSeqRef.current = initialSince;
@@ -202,6 +275,16 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
         try {
           parsed = JSON.parse(String(event.data));
         } catch {
+          return;
+        }
+
+        if (isLeaderboardMessage(parsed) && parsed.matchId === matchId) {
+          onLeaderboardRef.current?.(parsed);
+          return;
+        }
+
+        if (isChatMessage(parsed) && parsed.matchId === matchId) {
+          onChatRef.current?.(parsed);
           return;
         }
 

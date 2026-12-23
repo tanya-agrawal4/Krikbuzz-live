@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { createRequireAuth, requireRole } from '../middleware/auth.js';
 import type { AuthService } from '../services/authService.js';
+import type { ChatService } from '../services/chatService.js';
+import type { PredictionService } from '../services/predictionService.js';
 import type { SimulatorService } from '../services/simulatorService.js';
 
 const matchIdParamSchema = z.object({
@@ -18,14 +20,27 @@ const ballsSinceQuerySchema = z.object({
   ),
 });
 
+const chatLimitQuerySchema = z.object({
+  limit: z.preprocess(
+    (value) => (value === undefined || value === '' ? '50' : value),
+    z
+      .string()
+      .regex(/^\d+$/, 'limit must be a positive integer')
+      .transform((value) => Number.parseInt(value, 10))
+      .refine((value) => value >= 1 && value <= 100, 'limit must be between 1 and 100'),
+  ),
+});
+
 export interface MatchesRouterOptions {
   authService: AuthService;
   simulatorService: SimulatorService;
+  predictionService: PredictionService;
+  chatService: ChatService;
 }
 
 export function createMatchesRouter(options: MatchesRouterOptions): Router {
   const router = Router();
-  const { authService, simulatorService } = options;
+  const { authService, simulatorService, predictionService, chatService } = options;
   const requireAuth = createRequireAuth(authService);
 
   router.get('/', async (_req, res) => {
@@ -43,6 +58,37 @@ export function createMatchesRouter(options: MatchesRouterOptions): Router {
   router.post('/:id/simulate', requireAuth, requireRole('admin'), async (req, res) => {
     const { id } = matchIdParamSchema.parse(req.params);
     const result = await simulatorService.simulateNextBall(id);
+    res.status(201).json(result);
+  });
+
+  router.post('/:id/predictions', requireAuth, async (req, res) => {
+    const { id } = matchIdParamSchema.parse(req.params);
+    const result = await predictionService.submitPrediction(id, req.user!.id, req.body);
+    res.status(201).json(result);
+  });
+
+  router.get('/:id/predictions', requireAuth, async (req, res) => {
+    const { id } = matchIdParamSchema.parse(req.params);
+    const result = await predictionService.getUserPredictions(id, req.user!.id);
+    res.status(200).json(result);
+  });
+
+  router.get('/:id/leaderboard', async (req, res) => {
+    const { id } = matchIdParamSchema.parse(req.params);
+    const result = await predictionService.getLeaderboard(id);
+    res.status(200).json(result);
+  });
+
+  router.get('/:id/chat', async (req, res) => {
+    const { id } = matchIdParamSchema.parse(req.params);
+    const { limit } = chatLimitQuerySchema.parse(req.query);
+    const result = await chatService.getRecentMessages(id, limit);
+    res.status(200).json(result);
+  });
+
+  router.post('/:id/chat', requireAuth, async (req, res) => {
+    const { id } = matchIdParamSchema.parse(req.params);
+    const result = await chatService.sendMessage(id, req.user!, req.body);
     res.status(201).json(result);
   });
 

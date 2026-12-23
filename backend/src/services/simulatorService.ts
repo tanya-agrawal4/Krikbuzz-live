@@ -5,6 +5,13 @@ import {
   createOutcomeGenerator,
   serializeBall,
 } from '../cricket/engine.js';
+import {
+  computeOverRuns,
+  isPredictionBucket,
+  rankLeaderboard,
+  scorePredictionBucket,
+  type LeaderboardUpdatedEvent,
+} from '../cricket/predictions.js';
 import type {
   DeliveryOutcome,
   MatchInfo,
@@ -106,6 +113,7 @@ export function createSimulatorService(options: SimulatorServiceOptions): Simula
 
         const preState = computeCycleState(match, activeCycle, players, cycleBalls);
         if (activeCycle.status === 'COMPLETED' || preState.scorecard.isMatchComplete) {
+          await tx.cancelAllPendingPredictionsForCycle(activeCycle.id);
           const nextCycleNumber = match.currentCycleNumber + 1;
           activeCycle = await tx.startNextCycle(match.id, activeCycle.id, nextCycleNumber);
           match = { ...match, currentCycleNumber: nextCycleNumber, status: 'LIVE' };
@@ -153,6 +161,75 @@ export function createSimulatorService(options: SimulatorServiceOptions): Simula
         const serializedBall = serializeBall(createdBall, playerMap);
         const { scorecard } = computeCycleState(updatedMatch, activeCycle, players, updatedBalls);
 
+        // Transactional, idempotent prediction settlement & cancellation.
+        const overSummary = computeOverRuns(updatedBalls, draft.innings, draft.overNumber);
+        const now = new Date();
+        let settledCount = 0;
+        let cancelledCount = 0;
+
+        if (overSummary.isComplete) {
+          const pending = await tx.listPendingPredictionsForOver(
+            activeCycle.id,
+            draft.innings,
+            draft.overNumber,
+          );
+          for (const prediction of pending) {
+            if (!isPredictionBucket(prediction.predictedBucket)) {
+              continue;
+            }
+            const score = scorePredictionBucket(prediction.predictedBucket, overSummary.totalRuns);
+            const updated = await tx.settlePredictionIfPending(prediction.id, {
+              actualRuns: score.actualRuns,
+              actualBucket: score.actualBucket,
+              points: score.points,
+              status: score.status,
+              resolvedAt: now,
+            });
+            if (updated) {
+              settledCount += 1;
+            }
+          }
+        }
+
+        const inningsSummary = scorecard.inningsSummaries.find(
+          (inn) => inn.innings === draft.innings,
+        );
+        if (inningsSummary?.isComplete) {
+          cancelledCount += await tx.cancelPendingPredictionsForInnings(
+            activeCycle.id,
+            draft.innings,
+            overSummary.isComplete
+              ? undefined
+              : { overNumber: draft.overNumber, actualRuns: overSummary.totalRuns },
+            now,
+          );
+        }
+
+        if (scorecard.isMatchComplete) {
+          cancelledCount += await tx.cancelAllPendingPredictionsForCycle(activeCycle.id, now);
+        }
+
+        let leaderboardEvent: LeaderboardUpdatedEvent | null = null;
+        if (settledCount > 0 || cancelledCount > 0) {
+          const leaderboardRows = await tx.getLeaderboardRows(match.id);
+          const leaderboard = rankLeaderboard(leaderboardRows);
+          const bucketSample = scorePredictionBucket('0-5', overSummary.totalRuns);
+          leaderboardEvent = {
+            matchId: match.id,
+            leaderboard,
+            settledOver: {
+              cycleId: activeCycle.id,
+              cycleNumber: activeCycle.cycleNumber,
+              innings: draft.innings,
+              over: draft.overNumber,
+              actualRuns: bucketSample.actualRuns,
+              actualBucket: bucketSample.actualBucket,
+              settledCount,
+              cancelledCount,
+            },
+          };
+        }
+
         return {
           ball: serializedBall,
           match: updatedMatch,
@@ -160,6 +237,7 @@ export function createSimulatorService(options: SimulatorServiceOptions): Simula
           cycleStarted,
           cycleId: activeCycle.id,
           cycleNumber: activeCycle.cycleNumber,
+          leaderboardEvent,
         };
       });
     });
@@ -173,6 +251,10 @@ export function createSimulatorService(options: SimulatorServiceOptions): Simula
       ball: committed.ball,
       scorecard: committed.scorecard,
     });
+
+    if (committed.leaderboardEvent) {
+      deliveryEvents.emitLeaderboardUpdated(committed.leaderboardEvent);
+    }
 
     return {
       ball: committed.ball,

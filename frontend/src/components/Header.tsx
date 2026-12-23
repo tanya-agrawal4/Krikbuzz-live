@@ -15,6 +15,8 @@ const PRIMARY_NAV: Array<{ id: AppView; label: string }> = [
   { id: 'live', label: 'Live' },
   { id: 'scorecard', label: 'Scorecard' },
   { id: 'feed', label: 'Ball-by-Ball' },
+  { id: 'predictions', label: 'Predictions' },
+  { id: 'chat', label: 'Chat' },
 ];
 
 export function Header({

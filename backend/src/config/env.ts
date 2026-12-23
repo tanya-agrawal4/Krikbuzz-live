@@ -51,7 +51,12 @@ const envSchema = z
       .default(1024 * 1024),
     AI_PROVIDER: z.enum(['gemini', 'groq']).default('gemini'),
     GEMINI_API_KEY: optionalNonEmpty,
+    GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.0-flash'),
     GROQ_API_KEY: optionalNonEmpty,
+    GROQ_MODEL: z.string().trim().min(1).default('llama-3.1-8b-instant'),
+    AI_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
+    CHAT_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(10_000),
+    CHAT_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(5),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV !== 'test' && !data.DATABASE_URL) {
