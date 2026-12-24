@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AdminView } from './components/AdminView';
+import { AskMatchView } from './components/AskMatchView';
 import { AuthView } from './components/AuthView';
 import { BallFeedView } from './components/BallFeedView';
 import { ChatPanel } from './components/ChatPanel';
@@ -14,6 +15,7 @@ import {
   useMatchSocket,
   type BallSocketMessage,
   type ChatSocketMessage,
+  type CommentarySocketMessage,
   type LeaderboardSocketMessage,
 } from './hooks/useMatchSocket';
 import {
@@ -278,6 +280,32 @@ export function App() {
     setChatMessages((prev) => mergeChatMessages(prev, [event.message]));
   }, []);
 
+  const handleCommentaryMessage = useCallback((event: CommentarySocketMessage) => {
+    setBalls((prev) =>
+      prev.map((ball) =>
+        ball.sequence === event.seq
+          ? { ...ball, commentary: event.commentary, commentarySource: event.source }
+          : ball,
+      ),
+    );
+    setMatch((prev) => {
+      if (!prev || prev.id !== event.matchId) {
+        return prev;
+      }
+      return {
+        ...prev,
+        scorecard: {
+          ...prev.scorecard,
+          recentDeliveries: prev.scorecard.recentDeliveries.map((ball) =>
+            ball.sequence === event.seq
+              ? { ...ball, commentary: event.commentary, commentarySource: event.source }
+              : ball,
+          ),
+        },
+      };
+    });
+  }, []);
+
   const socket = useMatchSocket({
     matchId: match?.id ?? null,
     initialSince: initialSeq,
@@ -285,6 +313,7 @@ export function App() {
     onBall: handleBallMessage,
     onLeaderboard: handleLeaderboardMessage,
     onChat: handleChatSocketMessage,
+    onCommentary: handleCommentaryMessage,
   });
 
   const handleSimulated = useCallback((result: SimulateBallResponse) => {
@@ -358,7 +387,8 @@ export function App() {
     activeView === 'scorecard' ||
     activeView === 'feed' ||
     activeView === 'predictions' ||
-    activeView === 'chat';
+    activeView === 'chat' ||
+    activeView === 'ask';
 
   return (
     <div className="min-h-screen bg-[#0b1220] text-[#f1f5f9]">
@@ -501,6 +531,8 @@ export function App() {
                     onNavigateSignIn={() => setActiveView('signin')}
                   />
                 )}
+
+                {activeView === 'ask' && <AskMatchView match={match} />}
               </div>
             )}
           </>

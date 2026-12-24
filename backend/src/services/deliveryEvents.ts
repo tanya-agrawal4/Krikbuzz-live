@@ -2,10 +2,12 @@ import { EventEmitter } from 'node:events';
 import type { LeaderboardUpdatedEvent } from '../cricket/predictions.js';
 import type { DeliveryCommittedEvent } from '../cricket/types.js';
 import type { ChatMessageCreatedEvent } from './chatService.js';
+import type { CommentaryUpdatedEvent } from './commentaryWorker.js';
 
 export type DeliveryListener = (event: DeliveryCommittedEvent) => void;
 export type LeaderboardListener = (event: LeaderboardUpdatedEvent) => void;
 export type ChatMessageListener = (event: ChatMessageCreatedEvent) => void;
+export type CommentaryListener = (event: CommentaryUpdatedEvent) => void;
 
 export interface DeliveryEventBus {
   emitCommitted(event: DeliveryCommittedEvent): void;
@@ -14,11 +16,14 @@ export interface DeliveryEventBus {
   onLeaderboardUpdated(listener: LeaderboardListener): () => void;
   emitChatMessage(event: ChatMessageCreatedEvent): void;
   onChatMessage(listener: ChatMessageListener): () => void;
+  emitCommentaryUpdated(event: CommentaryUpdatedEvent): void;
+  onCommentaryUpdated(listener: CommentaryListener): () => void;
 }
 
 const DELIVERY_COMMITTED = 'delivery:committed';
 const LEADERBOARD_UPDATED = 'leaderboard:updated';
 const CHAT_MESSAGE_CREATED = 'chat:created';
+const COMMENTARY_UPDATED = 'commentary:updated';
 
 export function createDeliveryEventBus(): DeliveryEventBus {
   const emitter = new EventEmitter();
@@ -50,6 +55,15 @@ export function createDeliveryEventBus(): DeliveryEventBus {
       emitter.on(CHAT_MESSAGE_CREATED, listener);
       return () => {
         emitter.off(CHAT_MESSAGE_CREATED, listener);
+      };
+    },
+    emitCommentaryUpdated(event: CommentaryUpdatedEvent): void {
+      emitter.emit(COMMENTARY_UPDATED, event);
+    },
+    onCommentaryUpdated(listener: CommentaryListener): () => void {
+      emitter.on(COMMENTARY_UPDATED, listener);
+      return () => {
+        emitter.off(COMMENTARY_UPDATED, listener);
       };
     },
   };

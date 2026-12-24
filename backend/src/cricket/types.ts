@@ -1,5 +1,6 @@
 import type {
   BallExtraType,
+  CommentarySource,
   CycleStatus,
   MatchStatus,
   PlayerRole,
@@ -64,6 +65,7 @@ export interface BallRecord {
   wicketType: WicketType | null;
   dismissedPlayerId: string | null;
   commentary: string;
+  commentarySource?: CommentarySource;
   createdAt: Date;
 }
 
@@ -89,6 +91,7 @@ export interface SerializedBall {
   wicketType: WicketType | null;
   dismissedPlayerId: string | null;
   commentary: string;
+  commentarySource: 'deterministic' | 'ai' | 'fallback';
   createdAt: string;
 }
 

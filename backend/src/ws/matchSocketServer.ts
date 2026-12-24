@@ -40,6 +40,16 @@ export interface ChatBroadcastMessage {
   message: SerializedChatMessage;
 }
 
+export interface CommentaryBroadcastMessage {
+  type: 'commentary';
+  matchId: string;
+  cycleId: string;
+  seq: number;
+  commentary: string;
+  source: 'ai' | 'fallback';
+  sentAt: number;
+}
+
 export interface MatchSocketServerOptions {
   server: http.Server;
   matchStore: MatchStore;
@@ -515,6 +525,44 @@ export function createMatchSocketServer(options: MatchSocketServerOptions): Matc
     }
   });
 
+  const unsubscribeCommentary = deliveryEvents.onCommentaryUpdated((event) => {
+    const matchClients = clientsByMatch.get(event.matchId);
+    if (!matchClients || matchClients.size === 0) {
+      return;
+    }
+
+    const message: CommentaryBroadcastMessage = {
+      type: 'commentary',
+      matchId: event.matchId,
+      cycleId: event.cycleId,
+      seq: event.seq,
+      commentary: event.commentary,
+      source: event.source,
+      sentAt: Date.now(),
+    };
+    const serialized = JSON.stringify(message);
+
+    // Commentary updates are linked by seq and never modify ball delivery order or seq counters.
+    for (const client of [...matchClients]) {
+      if (client.closed || client.ws.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+      if (client.ws.bufferedAmount > maxBufferedBytes) {
+        terminateClient(client);
+        continue;
+      }
+      try {
+        client.ws.send(serialized, (err) => {
+          if (err) {
+            terminateClient(client);
+          }
+        });
+      } catch {
+        terminateClient(client);
+      }
+    }
+  });
+
   const heartbeatTimer = setInterval(() => {
     for (const client of [...allClients]) {
       if (!client.isAlive) {
@@ -545,6 +593,7 @@ export function createMatchSocketServer(options: MatchSocketServerOptions): Matc
       unsubscribe();
       unsubscribeLeaderboard();
       unsubscribeChat();
+      unsubscribeCommentary();
       server.off('upgrade', handleUpgrade);
 
       for (const client of [...allClients]) {

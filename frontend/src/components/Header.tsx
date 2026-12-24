@@ -17,6 +17,7 @@ const PRIMARY_NAV: Array<{ id: AppView; label: string }> = [
   { id: 'feed', label: 'Ball-by-Ball' },
   { id: 'predictions', label: 'Predictions' },
   { id: 'chat', label: 'Chat' },
+  { id: 'ask', label: 'Ask AI' },
 ];
 
 export function Header({

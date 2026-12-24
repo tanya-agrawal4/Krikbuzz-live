@@ -36,7 +36,10 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<{ kind: 'rate' | 'moderation' | 'error'; text: string } | null>(null);
+  const [sendError, setSendError] = useState<{
+    kind: 'rate' | 'moderation' | 'error';
+    text: string;
+  } | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -44,7 +47,9 @@ export function ChatPanel({
   }, [messages.length]);
 
   const trimmedLength = text.trim().length;
-  const canSend = Boolean(user && token && trimmedLength > 0 && trimmedLength <= MAX_MESSAGE_LENGTH && !sending);
+  const canSend = Boolean(
+    user && token && trimmedLength > 0 && trimmedLength <= MAX_MESSAGE_LENGTH && !sending,
+  );
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

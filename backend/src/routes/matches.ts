@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { createRequireAuth, requireRole } from '../middleware/auth.js';
+import type { AskService } from '../services/askService.js';
 import type { AuthService } from '../services/authService.js';
 import type { ChatService } from '../services/chatService.js';
 import type { PredictionService } from '../services/predictionService.js';
@@ -36,11 +37,12 @@ export interface MatchesRouterOptions {
   simulatorService: SimulatorService;
   predictionService: PredictionService;
   chatService: ChatService;
+  askService: AskService;
 }
 
 export function createMatchesRouter(options: MatchesRouterOptions): Router {
   const router = Router();
-  const { authService, simulatorService, predictionService, chatService } = options;
+  const { authService, simulatorService, predictionService, chatService, askService } = options;
   const requireAuth = createRequireAuth(authService);
 
   router.get('/', async (_req, res) => {
@@ -90,6 +92,13 @@ export function createMatchesRouter(options: MatchesRouterOptions): Router {
     const { id } = matchIdParamSchema.parse(req.params);
     const result = await chatService.sendMessage(id, req.user!, req.body);
     res.status(201).json(result);
+  });
+
+  router.post('/:id/ask', async (req, res) => {
+    const { id } = matchIdParamSchema.parse(req.params);
+    const limiterKey = req.ip || req.socket.remoteAddress || 'unknown';
+    const result = await askService.answerQuestion(id, limiterKey, req.body);
+    res.status(200).json(result);
   });
 
   return router;

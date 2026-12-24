@@ -3,8 +3,10 @@ import { createAppWithContext } from './app.js';
 import { getEnv } from './config/env.js';
 import { DEMO_MATCH_ID } from './cricket/demoMatch.js';
 import { disconnectPrisma, getPrismaClient } from './db/prisma.js';
+import { createAiClient } from './services/aiClient.js';
 import { createAiModerator } from './services/aiModerator.js';
 import { createChatRateLimiter } from './services/chatRateLimiter.js';
+import { createCommentaryWorker } from './services/commentaryWorker.js';
 import { createPrismaMatchStore } from './services/matchStore.js';
 import { createMatchSocketServer } from './ws/matchSocketServer.js';
 
@@ -32,7 +34,7 @@ async function bootstrapSimulator(
 function startServer(): void {
   const env = getEnv();
   const matchStore = createPrismaMatchStore(getPrismaClient());
-  const chatModerator = createAiModerator({
+  const aiClient = createAiClient({
     provider: env.AI_PROVIDER,
     geminiApiKey: env.GEMINI_API_KEY,
     geminiModel: env.GEMINI_MODEL,
@@ -40,9 +42,14 @@ function startServer(): void {
     groqModel: env.GROQ_MODEL,
     timeoutMs: env.AI_TIMEOUT_MS,
   });
+  const chatModerator = createAiModerator({ provider: aiClient.provider, client: aiClient });
   const chatRateLimiter = createChatRateLimiter({
     windowMs: env.CHAT_RATE_LIMIT_WINDOW_MS,
     maxMessages: env.CHAT_RATE_LIMIT_MAX,
+  });
+  const askRateLimiter = createChatRateLimiter({
+    windowMs: env.ASK_RATE_LIMIT_WINDOW_MS,
+    maxMessages: env.ASK_RATE_LIMIT_MAX,
   });
 
   const { app, simulatorService, deliveryEvents } = createAppWithContext({
@@ -52,9 +59,14 @@ function startServer(): void {
     jwtExpiresIn: env.JWT_EXPIRES_IN,
     bcryptRounds: env.BCRYPT_ROUNDS,
     matchStore,
+    aiClient,
     chatConfig: {
       moderator: chatModerator,
       rateLimiter: chatRateLimiter,
+    },
+    askConfig: {
+      aiClient,
+      rateLimiter: askRateLimiter,
     },
     authRateLimit: {
       windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
@@ -62,6 +74,14 @@ function startServer(): void {
       loginMax: env.AUTH_LOGIN_RATE_LIMIT_MAX,
     },
   });
+
+  const commentaryWorker = createCommentaryWorker({
+    aiClient,
+    matchStore,
+    deliveryEvents,
+    maxQueueSize: env.AI_COMMENTARY_MAX_QUEUE,
+  });
+  commentaryWorker.start();
 
   const server = http.createServer(app);
   const wsServer = createMatchSocketServer({
@@ -84,6 +104,7 @@ function startServer(): void {
   const shutdown = (signal: string): void => {
     console.log(`${signal} received, shutting down gracefully...`);
     simulatorService.stopAll();
+    commentaryWorker.stop();
     void wsServer.close().finally(() => {
       server.close(async (err) => {
         if (err) {

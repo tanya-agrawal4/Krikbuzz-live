@@ -35,6 +35,7 @@ export interface SerializedBall {
   wicketType: string | null;
   dismissedPlayerId: string | null;
   commentary: string;
+  commentarySource?: 'deterministic' | 'ai' | 'fallback';
   createdAt: string;
 }
 
@@ -197,4 +198,27 @@ export interface SubmitPredictionResponse {
   targetOver: TargetOverInfo | null;
 }
 
-export type AppView = 'live' | 'scorecard' | 'feed' | 'predictions' | 'admin' | 'signin' | 'signup';
+export interface ChatMessageItem {
+  id: string;
+  matchId: string;
+  userId: string;
+  userName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface ChatHistoryResponse {
+  matchId: string;
+  messages: ChatMessageItem[];
+}
+
+export interface SendChatResponse {
+  message: ChatMessageItem;
+}
+
+export interface AskMatchResponse {
+  answer: string;
+}
+
+export type AppView =
+  'live' | 'scorecard' | 'feed' | 'predictions' | 'chat' | 'ask' | 'admin' | 'signin' | 'signup';

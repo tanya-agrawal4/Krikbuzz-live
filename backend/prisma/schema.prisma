@@ -57,6 +57,14 @@ enum BallExtraType {
   @@map("ball_extra_type")
 }
 
+enum CommentarySource {
+  DETERMINISTIC @map("deterministic")
+  AI            @map("ai")
+  FALLBACK      @map("fallback")
+
+  @@map("commentary_source")
+}
+
 enum WicketType {
   BOWLED     @map("bowled")
   CAUGHT     @map("caught")
@@ -175,7 +183,8 @@ model Ball {
   wicketType        WicketType?   @map("wicket_type")
   dismissedPlayerId String?       @map("dismissed_player_id")
   commentary        String
-  createdAt         DateTime      @default(now()) @map("created_at")
+  commentarySource  CommentarySource @default(DETERMINISTIC) @map("commentary_source")
+  createdAt         DateTime         @default(now()) @map("created_at")
   match             Match         @relation(fields: [matchId], references: [id], onDelete: Cascade)
   cycle             MatchCycle    @relation(fields: [cycleId], references: [id], onDelete: Cascade)
   batter            Player        @relation("BallBatter", fields: [batterId], references: [id], onDelete: Restrict)

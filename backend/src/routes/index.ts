@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { RateLimitRequestHandler } from 'express-rate-limit';
+import type { AskService } from '../services/askService.js';
 import type { AuthService } from '../services/authService.js';
 import type { ChatService } from '../services/chatService.js';
 import type { PredictionService } from '../services/predictionService.js';
@@ -13,6 +14,7 @@ export interface ApiRouterOptions {
   simulatorService: SimulatorService;
   predictionService: PredictionService;
   chatService: ChatService;
+  askService: AskService;
   signupLimiter: RateLimitRequestHandler;
   loginLimiter: RateLimitRequestHandler;
 }
@@ -36,6 +38,7 @@ export function createApiRouter(options: ApiRouterOptions): Router {
       simulatorService: options.simulatorService,
       predictionService: options.predictionService,
       chatService: options.chatService,
+      askService: options.askService,
     }),
   );
 

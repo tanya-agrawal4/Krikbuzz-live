@@ -72,6 +72,16 @@ export interface ChatSocketMessage {
   };
 }
 
+export interface CommentarySocketMessage {
+  type: 'commentary';
+  matchId: string;
+  cycleId: string;
+  seq: number;
+  commentary: string;
+  source: 'ai' | 'fallback';
+  sentAt: number;
+}
+
 export interface UseMatchSocketOptions {
   matchId: string | null;
   initialSince?: number;
@@ -82,6 +92,7 @@ export interface UseMatchSocketOptions {
   onBall?: (message: BallSocketMessage) => void;
   onLeaderboard?: (message: LeaderboardSocketMessage) => void;
   onChat?: (message: ChatSocketMessage) => void;
+  onCommentary?: (message: CommentarySocketMessage) => void;
 }
 
 export interface UseMatchSocketResult {
@@ -161,6 +172,20 @@ function isChatMessage(value: unknown): value is ChatSocketMessage {
   );
 }
 
+function isCommentaryMessage(value: unknown): value is CommentarySocketMessage {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<CommentarySocketMessage>;
+  return (
+    candidate.type === 'commentary' &&
+    typeof candidate.matchId === 'string' &&
+    typeof candidate.seq === 'number' &&
+    typeof candidate.commentary === 'string' &&
+    (candidate.source === 'ai' || candidate.source === 'fallback')
+  );
+}
+
 export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketResult {
   const {
     matchId,
@@ -172,6 +197,7 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
     onBall,
     onLeaderboard,
     onChat,
+    onCommentary,
   } = options;
 
   const [status, setStatus] = useState<MatchSocketStatus>('idle');
@@ -188,6 +214,8 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
   onLeaderboardRef.current = onLeaderboard;
   const onChatRef = useRef(onChat);
   onChatRef.current = onChat;
+  const onCommentaryRef = useRef(onCommentary);
+  onCommentaryRef.current = onCommentary;
 
   useEffect(() => {
     lastSeqRef.current = initialSince;
@@ -285,6 +313,11 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
 
         if (isChatMessage(parsed) && parsed.matchId === matchId) {
           onChatRef.current?.(parsed);
+          return;
+        }
+
+        if (isCommentaryMessage(parsed) && parsed.matchId === matchId) {
+          onCommentaryRef.current?.(parsed);
           return;
         }
 

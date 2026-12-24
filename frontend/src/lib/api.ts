@@ -1,4 +1,5 @@
 import type {
+  AskMatchResponse,
   AuthResponse,
   ChatHistoryResponse,
   LeaderboardResponse,
@@ -200,5 +201,12 @@ export function sendChatMessage(
     method: 'POST',
     token,
     body: { text },
+  });
+}
+
+export function askMatch(matchId: string, question: string): Promise<AskMatchResponse> {
+  return apiRequest<AskMatchResponse>(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
+    method: 'POST',
+    body: { question },
   });
 }

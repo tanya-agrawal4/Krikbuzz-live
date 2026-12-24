@@ -55,6 +55,9 @@ const envSchema = z
     GROQ_API_KEY: optionalNonEmpty,
     GROQ_MODEL: z.string().trim().min(1).default('llama-3.1-8b-instant'),
     AI_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
+    AI_COMMENTARY_MAX_QUEUE: z.coerce.number().int().min(10).max(500).default(100),
+    ASK_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
+    ASK_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
     CHAT_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(10_000),
     CHAT_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(5),
   })

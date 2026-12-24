@@ -1,5 +1,6 @@
 import type {
   BallExtraType,
+  CommentarySource,
   CycleStatus,
   MatchStatus,
   PredictionStatus,
@@ -123,6 +124,12 @@ export interface MatchStore {
   getLeaderboardRows(matchId: string): Promise<LeaderboardRowInput[]>;
   createChatMessage(data: CreateChatMessageData): Promise<ChatMessageRecord>;
   getRecentChatMessages(matchId: string, limit: number): Promise<ChatMessageRecord[]>;
+  updateBallCommentary(
+    matchId: string,
+    sequence: number,
+    commentary: string,
+    source: CommentarySource,
+  ): Promise<void>;
   withMatchLock<T>(matchId: string, fn: (tx: MatchTransaction) => Promise<T>): Promise<T>;
 }
 
@@ -521,6 +528,13 @@ export function createPrismaMatchStore(prisma: PrismaClient): MatchStore {
         content: row.content,
         createdAt: row.createdAt,
       }));
+    },
+
+    async updateBallCommentary(matchId, sequence, commentary, source) {
+      await prisma.ball.updateMany({
+        where: { matchId, sequence },
+        data: { commentary, commentarySource: source },
+      });
     },
 
     async listMatchSnapshots() {

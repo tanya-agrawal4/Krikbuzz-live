@@ -9,6 +9,7 @@ import type {
   MatchTransaction,
   ReplayBundle,
 } from '../../src/services/matchStore.js';
+import type { ChatMessageRecord } from '../../src/services/chatService.js';
 import type { PredictionRecord } from '../../src/services/predictionService.js';
 
 export interface InMemoryMatchStoreOptions {
@@ -23,6 +24,7 @@ export interface InMemoryMatchStoreHandle {
   cycles: CycleInfo[];
   balls: BallRecord[];
   predictions: PredictionRecord[];
+  chatMessages: ChatMessageRecord[];
   seedMatch(match: Omit<MatchInfo, 'lastSequence' | 'currentCycleNumber'>): void;
   registerUserName(userId: string, name: string): void;
 }
@@ -39,6 +41,7 @@ export function createInMemoryMatchStore(
   const cycles: CycleInfo[] = [];
   const balls: BallRecord[] = [];
   const predictions: PredictionRecord[] = [];
+  const chatMessages: ChatMessageRecord[] = [];
   const userNames = new Map<string, string>();
   const locks = new Map<string, Promise<unknown>>();
 
@@ -201,6 +204,34 @@ export function createInMemoryMatchStore(
 
     async getLeaderboardRows(matchId) {
       return computeLeaderboardRows(matchId);
+    },
+
+    async createChatMessage(data) {
+      const created: ChatMessageRecord = {
+        id: crypto.randomUUID(),
+        matchId: data.matchId,
+        userId: data.userId,
+        userName: normalized.userNameLookup?.(data.userId) ?? userNames.get(data.userId) ?? 'Fan',
+        content: data.content,
+        createdAt: new Date(),
+      };
+      chatMessages.push(created);
+      return { ...created };
+    },
+
+    async getRecentChatMessages(matchId, limit) {
+      return chatMessages
+        .filter((m) => m.matchId === matchId)
+        .slice(-limit)
+        .map((m) => ({ ...m }));
+    },
+
+    async updateBallCommentary(matchId, sequence, commentary, source) {
+      const target = balls.find((b) => b.matchId === matchId && b.sequence === sequence);
+      if (target) {
+        target.commentary = commentary;
+        target.commentarySource = source;
+      }
     },
 
     async withMatchLock<T>(matchId: string, fn: (tx: MatchTransaction) => Promise<T>): Promise<T> {
@@ -410,6 +441,7 @@ export function createInMemoryMatchStore(
     cycles,
     balls,
     predictions,
+    chatMessages,
     seedMatch,
     registerUserName(userId, name) {
       userNames.set(userId, name);

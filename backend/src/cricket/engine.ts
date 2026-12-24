@@ -36,6 +36,19 @@ export function calculateRunRate(runs: number, legalBalls: number): number {
   return round2((runs * BALLS_PER_OVER) / legalBalls);
 }
 
+function mapCommentarySource(
+  source: BallRecord['commentarySource'],
+): SerializedBall['commentarySource'] {
+  switch (source) {
+    case 'AI':
+      return 'ai';
+    case 'FALLBACK':
+      return 'fallback';
+    default:
+      return 'deterministic';
+  }
+}
+
 export function serializeBall(
   ball: BallRecord,
   playerMap: Map<string, PlayerInfo>,
@@ -62,6 +75,7 @@ export function serializeBall(
     wicketType: ball.wicketType,
     dismissedPlayerId: ball.dismissedPlayerId,
     commentary: ball.commentary,
+    commentarySource: mapCommentarySource(ball.commentarySource),
     createdAt: ball.createdAt.toISOString(),
   };
 }

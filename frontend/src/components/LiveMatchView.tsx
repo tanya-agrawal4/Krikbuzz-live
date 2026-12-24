@@ -12,8 +12,6 @@ interface LiveMatchViewProps {
   onNavigate: (view: AppView) => void;
 }
 
-const PLANNED_MODULES = [{ name: 'Ask AI Analyst', phase: 'Phase 8' }];
-
 export function LiveMatchView({ match, onNavigate }: LiveMatchViewProps) {
   const { scorecard } = match;
   const activeInnings = scorecard.inningsSummaries.find(
@@ -212,9 +210,9 @@ export function LiveMatchView({ match, onNavigate }: LiveMatchViewProps) {
           <div className="mt-4 border-t border-[#1e2c45] pt-4">
             <div className="flex items-center justify-between gap-2">
               <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                Fan Engagement
+                Match Tools
               </p>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={() => onNavigate('predictions')}
@@ -229,28 +227,18 @@ export function LiveMatchView({ match, onNavigate }: LiveMatchViewProps) {
                 >
                   Live Chat
                 </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('ask')}
+                  className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+                >
+                  Ask AI
+                </button>
               </div>
             </div>
             <p className="mt-1.5 text-xs text-slate-300">
-              Predict next-over totals for the leaderboard or join the AI-moderated match chat.
+              Predict next-over runs, join the AI-moderated chat, or query verified match stats.
             </p>
-          </div>
-
-          <div className="mt-4 border-t border-[#1e2c45] pt-4">
-            <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Upcoming Modules
-            </p>
-            <ul className="mt-2 grid grid-cols-2 gap-2 text-xs text-slate-400">
-              {PLANNED_MODULES.map((module) => (
-                <li
-                  key={module.name}
-                  className="flex flex-col rounded border border-dashed border-[#24324d] px-2.5 py-2"
-                >
-                  <span className="font-medium text-slate-300">{module.name}</span>
-                  <span className="text-[11px] text-slate-500">{module.phase}</span>
-                </li>
-              ))}
-            </ul>
           </div>
         </section>
       </div>

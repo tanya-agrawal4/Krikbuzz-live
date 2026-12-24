@@ -128,8 +128,18 @@ export function BallFeedView({ balls, loading, error, onRetry }: BallFeedViewPro
 
                 <div className="min-w-0 flex-1">
                   <p className="text-sm leading-snug text-slate-100">{ball.commentary}</p>
-                  <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-400">
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
                     <span className="tabular-nums font-mono text-slate-500">#{ball.sequence}</span>
+                    {ball.commentarySource === 'ai' && (
+                      <span className="rounded border border-emerald-500/40 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-emerald-300">
+                        AI
+                      </span>
+                    )}
+                    {ball.commentarySource === 'fallback' && (
+                      <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-amber-300">
+                        Fallback
+                      </span>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span>
                       {ball.batterName} vs {ball.bowlerName}
