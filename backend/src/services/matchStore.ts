@@ -11,6 +11,7 @@ import { DEMO_MATCH, DEMO_MATCH_ID, DEMO_PLAYERS } from '../cricket/demoMatch.js
 import type { LeaderboardRowInput } from '../cricket/predictions.js';
 import type { BallRecord, CycleInfo, MatchInfo, PlayerInfo } from '../cricket/types.js';
 import type { ChatMessageRecord } from './chatService.js';
+import type { PersistedInningsSummary } from './inningsSummaryWorker.js';
 import type { PredictionRecord } from './predictionService.js';
 
 export interface MatchSnapshot {
@@ -130,6 +131,15 @@ export interface MatchStore {
     commentary: string,
     source: CommentarySource,
   ): Promise<void>;
+  saveInningsSummary(data: {
+    matchId: string;
+    cycleId: string;
+    innings: 1 | 2;
+    summary: string;
+    highlights: [string, string, string];
+    source: CommentarySource;
+  }): Promise<PersistedInningsSummary>;
+  getInningsSummaries(matchId: string, limit?: number): Promise<PersistedInningsSummary[]>;
   withMatchLock<T>(matchId: string, fn: (tx: MatchTransaction) => Promise<T>): Promise<T>;
 }
 
@@ -535,6 +545,70 @@ export function createPrismaMatchStore(prisma: PrismaClient): MatchStore {
         where: { matchId, sequence },
         data: { commentary, commentarySource: source },
       });
+    },
+
+    async saveInningsSummary(data) {
+      const row = await prisma.inningsSummaryRecord.upsert({
+        where: {
+          cycleId_innings: {
+            cycleId: data.cycleId,
+            innings: data.innings,
+          },
+        },
+        update: {
+          summary: data.summary,
+          highlights: data.highlights,
+          source: data.source,
+        },
+        create: {
+          matchId: data.matchId,
+          cycleId: data.cycleId,
+          innings: data.innings,
+          summary: data.summary,
+          highlights: data.highlights,
+          source: data.source,
+        },
+        include: { cycle: { select: { cycleNumber: true } } },
+      });
+      return {
+        id: row.id,
+        matchId: row.matchId,
+        cycleId: row.cycleId,
+        cycleNumber: row.cycle.cycleNumber,
+        innings: (row.innings === 2 ? 2 : 1) as 1 | 2,
+        summary: row.summary,
+        highlights: [row.highlights[0] ?? '', row.highlights[1] ?? '', row.highlights[2] ?? ''] as [
+          string,
+          string,
+          string,
+        ],
+        source: row.source === 'AI' ? 'ai' : 'fallback',
+        createdAt: row.createdAt,
+      };
+    },
+
+    async getInningsSummaries(matchId, limit = 10) {
+      const rows = await prisma.inningsSummaryRecord.findMany({
+        where: { matchId },
+        include: { cycle: { select: { cycleNumber: true } } },
+        orderBy: [{ createdAt: 'desc' }],
+        take: Math.min(Math.max(1, limit), 50),
+      });
+      return rows.map((row) => ({
+        id: row.id,
+        matchId: row.matchId,
+        cycleId: row.cycleId,
+        cycleNumber: row.cycle.cycleNumber,
+        innings: (row.innings === 2 ? 2 : 1) as 1 | 2,
+        summary: row.summary,
+        highlights: [row.highlights[0] ?? '', row.highlights[1] ?? '', row.highlights[2] ?? ''] as [
+          string,
+          string,
+          string,
+        ],
+        source: row.source === 'AI' ? 'ai' : 'fallback',
+        createdAt: row.createdAt,
+      }));
     },
 
     async listMatchSnapshots() {

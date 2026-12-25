@@ -2,6 +2,7 @@ import type {
   AskMatchResponse,
   AuthResponse,
   ChatHistoryResponse,
+  InningsSummariesResponse,
   LeaderboardResponse,
   MatchSummary,
   PredictionBucket,
@@ -209,4 +210,14 @@ export function askMatch(matchId: string, question: string): Promise<AskMatchRes
     method: 'POST',
     body: { question },
   });
+}
+
+export function fetchInningsSummaries(
+  matchId: string,
+  signal?: AbortSignal,
+): Promise<InningsSummariesResponse> {
+  return apiGet<InningsSummariesResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/summaries`,
+    signal,
+  );
 }

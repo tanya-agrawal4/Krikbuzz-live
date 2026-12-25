@@ -11,6 +11,7 @@ import type {
 } from '../cricket/types.js';
 import type { SerializedChatMessage } from '../services/chatService.js';
 import type { DeliveryEventBus } from '../services/deliveryEvents.js';
+import type { SerializedInningsSummary } from '../services/inningsSummaryWorker.js';
 import type { MatchStore, ReplayBundle } from '../services/matchStore.js';
 
 export interface BallBroadcastMessage {
@@ -48,6 +49,13 @@ export interface CommentaryBroadcastMessage {
   commentary: string;
   source: 'ai' | 'fallback';
   sentAt: number;
+}
+
+export interface InningsSummaryBroadcastMessage {
+  type: 'innings_summary';
+  matchId: string;
+  sentAt: number;
+  inningsSummary: SerializedInningsSummary;
 }
 
 export interface MatchSocketServerOptions {
@@ -563,6 +571,40 @@ export function createMatchSocketServer(options: MatchSocketServerOptions): Matc
     }
   });
 
+  const unsubscribeInningsSummary = deliveryEvents.onInningsSummary((inningsSummary) => {
+    const matchClients = clientsByMatch.get(inningsSummary.matchId);
+    if (!matchClients || matchClients.size === 0) {
+      return;
+    }
+
+    const message: InningsSummaryBroadcastMessage = {
+      type: 'innings_summary',
+      matchId: inningsSummary.matchId,
+      sentAt: Date.now(),
+      inningsSummary,
+    };
+    const serialized = JSON.stringify(message);
+
+    for (const client of [...matchClients]) {
+      if (client.closed || client.ws.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+      if (client.ws.bufferedAmount > maxBufferedBytes) {
+        terminateClient(client);
+        continue;
+      }
+      try {
+        client.ws.send(serialized, (err) => {
+          if (err) {
+            terminateClient(client);
+          }
+        });
+      } catch {
+        terminateClient(client);
+      }
+    }
+  });
+
   const heartbeatTimer = setInterval(() => {
     for (const client of [...allClients]) {
       if (!client.isAlive) {
@@ -594,6 +636,7 @@ export function createMatchSocketServer(options: MatchSocketServerOptions): Matc
       unsubscribeLeaderboard();
       unsubscribeChat();
       unsubscribeCommentary();
+      unsubscribeInningsSummary();
       server.off('upgrade', handleUpgrade);
 
       for (const client of [...allClients]) {

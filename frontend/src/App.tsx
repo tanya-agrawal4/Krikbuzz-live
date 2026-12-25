@@ -16,19 +16,24 @@ import {
   type BallSocketMessage,
   type ChatSocketMessage,
   type CommentarySocketMessage,
+  type InningsSummarySocketMessage,
   type LeaderboardSocketMessage,
 } from './hooks/useMatchSocket';
 import {
   fetchChatHistory,
+  fetchInningsSummaries,
   fetchLeaderboard,
   fetchMatchBalls,
   fetchMatches,
   fetchUserPredictions,
 } from './lib/api';
+import { formatBallTime } from './lib/format';
+import { loadPublicMatchCache, savePublicMatchCache } from './lib/pwa';
 import type {
   AppView,
   AuthResponse,
   ChatMessageItem,
+  InningsSummaryItem,
   LeaderboardEntry,
   MatchScorecard,
   MatchSummary,
@@ -68,6 +73,13 @@ function upsertPrediction(list: PredictionItem[], item: PredictionItem): Predict
   return [item, ...filtered];
 }
 
+function upsertSummary(list: InningsSummaryItem[], item: InningsSummaryItem): InningsSummaryItem[] {
+  const filtered = list.filter(
+    (existing) => !(existing.cycleId === item.cycleId && existing.innings === item.innings),
+  );
+  return [item, ...filtered];
+}
+
 export function App() {
   const { user, token, sessionExpiredNotice, setSession, logout, expireSession, clearNotice } =
     useAuth();
@@ -75,11 +87,17 @@ export function App() {
   const [activeView, setActiveView] = useState<AppView>('live');
   const [match, setMatch] = useState<MatchSummary | null>(null);
   const [initialSeq, setInitialSeq] = useState<number>(0);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [isStaleOffline, setIsStaleOffline] = useState<boolean>(false);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
   const [loadingMatch, setLoadingMatch] = useState<boolean>(true);
   const [matchError, setMatchError] = useState<string | null>(null);
   const [balls, setBalls] = useState<SerializedBall[]>([]);
   const [loadingBalls, setLoadingBalls] = useState<boolean>(false);
   const [ballsError, setBallsError] = useState<string | null>(null);
+  const [inningsSummaries, setInningsSummaries] = useState<InningsSummaryItem[]>([]);
 
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [predictions, setPredictions] = useState<PredictionItem[]>([]);
@@ -100,13 +118,34 @@ export function App() {
 
       const selected = data.matches.find((item) => item.id === 'demo') ?? data.matches[0] ?? null;
       setMatch(selected);
+      setIsStaleOffline(false);
       if (selected) {
+        const nowIso = new Date().toISOString();
+        setLastUpdatedAt(nowIso);
         setInitialSeq(selected.lastSequence);
         setBalls((prev) => mergeBalls(prev, selected.scorecard.recentDeliveries));
+        savePublicMatchCache(selected);
+        void fetchInningsSummaries(selected.id, signal)
+          .then((res) => {
+            if (!signal?.aborted) setInningsSummaries(res.summaries);
+          })
+          .catch(() => {
+            // Optional summary load failure should not break the live match screen.
+          });
       }
     } catch (err) {
       if (signal?.aborted) return;
-      setMatchError(err instanceof Error ? err.message : 'Unable to load match data');
+      const cached = loadPublicMatchCache();
+      if (cached) {
+        setMatch(cached.match);
+        setInitialSeq(cached.match.lastSequence);
+        setLastUpdatedAt(cached.updatedAt);
+        setIsStaleOffline(true);
+        setBalls((prev) => mergeBalls(prev, cached.match.scorecard.recentDeliveries));
+        setMatchError(null);
+      } else {
+        setMatchError(err instanceof Error ? err.message : 'Unable to load match data');
+      }
     } finally {
       if (!signal?.aborted) {
         setLoadingMatch(false);
@@ -225,14 +264,18 @@ export function App() {
         if (message.seq <= prev.lastSequence) {
           return prev;
         }
-        return {
+        const next: MatchSummary = {
           ...prev,
           status: 'LIVE',
           currentCycleNumber: message.cycleNumber,
           lastSequence: message.seq,
           scorecard: incomingScorecard,
         };
+        savePublicMatchCache(next);
+        return next;
       });
+      setLastUpdatedAt(new Date().toISOString());
+      setIsStaleOffline(false);
 
       setBalls((prev) => mergeBalls(prev, [incomingBall]));
 
@@ -306,15 +349,52 @@ export function App() {
     });
   }, []);
 
+  const handleInningsSummaryMessage = useCallback((event: InningsSummarySocketMessage) => {
+    setInningsSummaries((prev) => upsertSummary(prev, event.inningsSummary));
+  }, []);
+
   const socket = useMatchSocket({
     matchId: match?.id ?? null,
     initialSince: initialSeq,
-    enabled: Boolean(match),
+    enabled: Boolean(match) && isOnline,
     onBall: handleBallMessage,
     onLeaderboard: handleLeaderboardMessage,
     onChat: handleChatSocketMessage,
     onCommentary: handleCommentaryMessage,
+    onInningsSummary: handleInningsSummaryMessage,
   });
+
+  // Track browser online/offline transitions and recover missed deliveries on reconnect.
+  useEffect(() => {
+    const onOffline = () => {
+      setIsOnline(false);
+      setIsStaleOffline(true);
+    };
+    const onOnline = () => {
+      setIsOnline(true);
+      setIsStaleOffline(false);
+      if (match?.id) {
+        void fetchMatchBalls(match.id, socket.lastSeq)
+          .then((res) => {
+            if (res.balls.length > 0) {
+              setBalls((prev) => mergeBalls(prev, res.balls));
+            }
+          })
+          .catch(() => {
+            // WebSocket replay will also recover missed deliveries.
+          });
+        void loadInitialMatch();
+        socket.reconnect();
+      }
+    };
+
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [match?.id, socket, loadInitialMatch]);
 
   const handleSimulated = useCallback((result: SimulateBallResponse) => {
     setMatch((prev) => {
@@ -324,12 +404,15 @@ export function App() {
       if (result.ball.sequence <= prev.lastSequence) {
         return prev;
       }
-      return {
+      const next: MatchSummary = {
         ...prev,
         ...result.match,
         scorecard: result.scorecard,
       };
+      savePublicMatchCache(next);
+      return next;
     });
+    setLastUpdatedAt(new Date().toISOString());
     setBalls((prev) => mergeBalls(prev, [result.ball]));
   }, []);
 
@@ -403,17 +486,32 @@ export function App() {
         <Header
           activeView={activeView}
           onNavigate={handleNavigate}
-          socketStatus={socket.status}
+          socketStatus={isOnline ? socket.status : 'disconnected'}
           reconnectAttempt={socket.reconnectAttempt}
           user={user}
           onLogout={handleLogout}
         />
 
-        {match && showMatchContent && <StickyScoreBar match={match} socketStatus={socket.status} />}
+        {match && showMatchContent && (
+          <StickyScoreBar match={match} socketStatus={isOnline ? socket.status : 'disconnected'} />
+        )}
       </div>
 
       <main id="main-content" className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
-        {socket.status === 'reconnecting' && showMatchContent && (
+        {(isStaleOffline || !isOnline) && showMatchContent && (
+          <div
+            role="status"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/12 px-4 py-2 text-xs text-amber-200"
+          >
+            <span>
+              Offline / stale public scorecard
+              {lastUpdatedAt ? ` · Last updated ${formatBallTime(lastUpdatedAt)}` : ''}. Private
+              auth tokens, chat, and predictions are never cached offline.
+            </span>
+          </div>
+        )}
+
+        {isOnline && socket.status === 'reconnecting' && showMatchContent && (
           <div
             role="status"
             className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-2 text-xs text-amber-200"
@@ -485,7 +583,11 @@ export function App() {
                 <ScoreboardHero match={match} />
 
                 {activeView === 'live' && (
-                  <LiveMatchView match={match} onNavigate={handleNavigate} />
+                  <LiveMatchView
+                    match={match}
+                    inningsSummaries={inningsSummaries}
+                    onNavigate={handleNavigate}
+                  />
                 )}
 
                 {activeView === 'scorecard' && <ScorecardView match={match} />}
@@ -521,7 +623,7 @@ export function App() {
                     match={match}
                     user={user}
                     token={token}
-                    socketStatus={socket.status}
+                    socketStatus={isOnline ? socket.status : 'disconnected'}
                     messages={chatMessages}
                     loading={loadingChat}
                     error={chatError}

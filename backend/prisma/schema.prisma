@@ -121,22 +121,24 @@ model Match {
   balls              Ball[]
   predictions        Prediction[]
   chatMessages       ChatMessage[]
+  inningsSummaries   InningsSummaryRecord[]
 
   @@map("matches")
 }
 
 model MatchCycle {
-  id            String       @id @default(cuid())
-  matchId       String       @map("match_id")
-  cycleNumber   Int          @map("cycle_number")
-  status        CycleStatus  @default(IN_PROGRESS)
-  winnerTeam    String?      @map("winner_team")
-  resultSummary String?      @map("result_summary")
-  startedAt     DateTime     @default(now()) @map("started_at")
-  endedAt       DateTime?    @map("ended_at")
-  match         Match        @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  balls         Ball[]
-  predictions   Prediction[]
+  id               String                 @id @default(cuid())
+  matchId          String                 @map("match_id")
+  cycleNumber      Int                    @map("cycle_number")
+  status           CycleStatus            @default(IN_PROGRESS)
+  winnerTeam       String?                @map("winner_team")
+  resultSummary    String?                @map("result_summary")
+  startedAt        DateTime               @default(now()) @map("started_at")
+  endedAt          DateTime?              @map("ended_at")
+  match            Match                  @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  balls            Ball[]
+  predictions      Prediction[]
+  inningsSummaries InningsSummaryRecord[]
 
   @@unique([matchId, cycleNumber])
   @@index([matchId, status])
@@ -237,4 +239,21 @@ model ChatMessage {
   @@index([matchId, createdAt, id])
   @@index([userId, createdAt])
   @@map("chat_messages")
+}
+
+model InningsSummaryRecord {
+  id         String           @id @default(cuid())
+  matchId    String           @map("match_id")
+  cycleId    String           @map("cycle_id")
+  innings    Int
+  summary    String
+  highlights String[]
+  source     CommentarySource @default(FALLBACK)
+  createdAt  DateTime         @default(now()) @map("created_at")
+  match      Match            @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  cycle      MatchCycle       @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+
+  @@unique([cycleId, innings])
+  @@index([matchId, createdAt])
+  @@map("innings_summaries")
 }

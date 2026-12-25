@@ -5,15 +5,17 @@ import {
   formatOverBallLabel,
   getBallTone,
 } from '../lib/format';
-import type { AppView, MatchSummary } from '../types/cricket';
+import type { AppView, InningsSummaryItem, MatchSummary } from '../types/cricket';
 
 interface LiveMatchViewProps {
   match: MatchSummary;
+  inningsSummaries?: InningsSummaryItem[];
   onNavigate: (view: AppView) => void;
 }
 
-export function LiveMatchView({ match, onNavigate }: LiveMatchViewProps) {
+export function LiveMatchView({ match, inningsSummaries = [], onNavigate }: LiveMatchViewProps) {
   const { scorecard } = match;
+  const latestSummary = inningsSummaries[0] ?? null;
   const activeInnings = scorecard.inningsSummaries.find(
     (inn) => inn.innings === scorecard.currentInnings,
   );
@@ -86,6 +88,37 @@ export function LiveMatchView({ match, onNavigate }: LiveMatchViewProps) {
       </section>
 
       <div className="flex flex-col gap-6">
+        {latestSummary && (
+          <section
+            aria-label="Innings summary recap"
+            className="rounded-lg border border-[#24324d] bg-[#111b2e] px-4 py-4 sm:px-5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-100">
+                Innings {latestSummary.innings} Summary · Cycle #{latestSummary.cycleNumber}
+              </h2>
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
+                  latestSummary.source === 'ai'
+                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
+                    : 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                {latestSummary.source === 'ai' ? 'AI' : 'Fallback'}
+              </span>
+            </div>
+            <p className="mt-2 text-sm leading-snug text-slate-200">{latestSummary.summary}</p>
+            <ul className="mt-3 space-y-1.5 border-t border-[#1e2c45] pt-3 text-xs text-slate-300">
+              {latestSummary.highlights.map((highlight, idx) => (
+                <li key={idx} className="flex items-start gap-2">
+                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                  <span>{highlight}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         <section
           aria-label="Current players at the crease"
           className="rounded-lg border border-[#24324d] bg-[#111b2e]"

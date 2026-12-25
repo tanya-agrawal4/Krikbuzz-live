@@ -1,0 +1,76 @@
+# Render Blueprint for Krikbuzz Live
+# IMPORTANT: Not yet publicly deployed. Set sync:false secrets in the host dashboard.
+# Run as a SINGLE backend instance (numInstances: 1) so only one authoritative
+# simulator runs for the "demo" match. Multi-instance scaling requires Redis (pending).
+
+services:
+  - type: web
+    name: krikbuzz-live-api
+    runtime: node
+    plan: starter
+    region: oregon
+    numInstances: 1
+    buildCommand: npm ci && npm run db:generate && npm run build -w backend
+    startCommand: npm run db:deploy && npm run start -w backend
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 4000
+      - key: LOG_LEVEL
+        value: info
+      - key: DATABASE_URL
+        sync: false # Persistent PostgreSQL connection string (e.g., Neon or Render Postgres with sslmode=require)
+      - key: JWT_SECRET
+        generateValue: true # >= 32 characters
+      - key: JWT_EXPIRES_IN
+        value: 1d
+      - key: BCRYPT_ROUNDS
+        value: 12
+      - key: CORS_ORIGIN
+        sync: false # Exact HTTPS frontend origin(s), comma-separated (e.g., https://krikbuzz-live.onrender.com)
+      - key: SIMULATOR_ENABLED
+        value: 'true'
+      - key: SIMULATOR_INTERVAL_MS
+        value: 3000
+      - key: WS_HEARTBEAT_INTERVAL_MS
+        value: 30000
+      - key: WS_MAX_BUFFERED_BYTES
+        value: 1048576
+      - key: CHAT_RATE_LIMIT_WINDOW_MS
+        value: 10000
+      - key: CHAT_RATE_LIMIT_MAX
+        value: 5
+      - key: ASK_RATE_LIMIT_WINDOW_MS
+        value: 60000
+      - key: ASK_RATE_LIMIT_MAX
+        value: 10
+      - key: AI_PROVIDER
+        value: gemini # "gemini" or "groq"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.0-flash
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.1-8b-instant
+      - key: AI_TIMEOUT_MS
+        value: 5000
+      - key: AI_COMMENTARY_MAX_QUEUE
+        value: 100
+
+  - type: web
+    name: krikbuzz-live-web
+    runtime: static
+    buildCommand: npm ci && npm run build -w frontend
+    staticPublishPath: frontend/dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false # HTTPS backend URL (e.g., https://krikbuzz-live-api.onrender.com); client auto-uses wss://

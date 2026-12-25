@@ -10,6 +10,7 @@ import type {
   ReplayBundle,
 } from '../../src/services/matchStore.js';
 import type { ChatMessageRecord } from '../../src/services/chatService.js';
+import type { PersistedInningsSummary } from '../../src/services/inningsSummaryWorker.js';
 import type { PredictionRecord } from '../../src/services/predictionService.js';
 
 export interface InMemoryMatchStoreOptions {
@@ -25,6 +26,7 @@ export interface InMemoryMatchStoreHandle {
   balls: BallRecord[];
   predictions: PredictionRecord[];
   chatMessages: ChatMessageRecord[];
+  inningsSummaries: PersistedInningsSummary[];
   seedMatch(match: Omit<MatchInfo, 'lastSequence' | 'currentCycleNumber'>): void;
   registerUserName(userId: string, name: string): void;
 }
@@ -42,6 +44,7 @@ export function createInMemoryMatchStore(
   const balls: BallRecord[] = [];
   const predictions: PredictionRecord[] = [];
   const chatMessages: ChatMessageRecord[] = [];
+  const inningsSummaries: PersistedInningsSummary[] = [];
   const userNames = new Map<string, string>();
   const locks = new Map<string, Promise<unknown>>();
 
@@ -232,6 +235,40 @@ export function createInMemoryMatchStore(
         target.commentary = commentary;
         target.commentarySource = source;
       }
+    },
+
+    async saveInningsSummary(data) {
+      const cycle = cycles.find((c) => c.id === data.cycleId);
+      const existing = inningsSummaries.find(
+        (s) => s.cycleId === data.cycleId && s.innings === data.innings,
+      );
+      if (existing) {
+        existing.summary = data.summary;
+        existing.highlights = data.highlights;
+        existing.source = data.source === 'AI' ? 'ai' : 'fallback';
+        return { ...existing };
+      }
+      const created: PersistedInningsSummary = {
+        id: crypto.randomUUID(),
+        matchId: data.matchId,
+        cycleId: data.cycleId,
+        cycleNumber: cycle?.cycleNumber ?? 1,
+        innings: data.innings,
+        summary: data.summary,
+        highlights: data.highlights,
+        source: data.source === 'AI' ? 'ai' : 'fallback',
+        createdAt: new Date(),
+      };
+      inningsSummaries.push(created);
+      return { ...created };
+    },
+
+    async getInningsSummaries(matchId, limit = 10) {
+      return inningsSummaries
+        .filter((s) => s.matchId === matchId)
+        .slice(-limit)
+        .reverse()
+        .map((s) => ({ ...s }));
     },
 
     async withMatchLock<T>(matchId: string, fn: (tx: MatchTransaction) => Promise<T>): Promise<T> {
@@ -442,6 +479,7 @@ export function createInMemoryMatchStore(
     balls,
     predictions,
     chatMessages,
+    inningsSummaries,
     seedMatch,
     registerUserName(userId, name) {
       userNames.set(userId, name);

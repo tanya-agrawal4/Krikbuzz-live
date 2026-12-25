@@ -3,11 +3,13 @@ import type { LeaderboardUpdatedEvent } from '../cricket/predictions.js';
 import type { DeliveryCommittedEvent } from '../cricket/types.js';
 import type { ChatMessageCreatedEvent } from './chatService.js';
 import type { CommentaryUpdatedEvent } from './commentaryWorker.js';
+import type { SerializedInningsSummary } from './inningsSummaryWorker.js';
 
 export type DeliveryListener = (event: DeliveryCommittedEvent) => void;
 export type LeaderboardListener = (event: LeaderboardUpdatedEvent) => void;
 export type ChatMessageListener = (event: ChatMessageCreatedEvent) => void;
 export type CommentaryListener = (event: CommentaryUpdatedEvent) => void;
+export type InningsSummaryListener = (event: SerializedInningsSummary) => void;
 
 export interface DeliveryEventBus {
   emitCommitted(event: DeliveryCommittedEvent): void;
@@ -18,12 +20,15 @@ export interface DeliveryEventBus {
   onChatMessage(listener: ChatMessageListener): () => void;
   emitCommentaryUpdated(event: CommentaryUpdatedEvent): void;
   onCommentaryUpdated(listener: CommentaryListener): () => void;
+  emitInningsSummary(event: SerializedInningsSummary): void;
+  onInningsSummary(listener: InningsSummaryListener): () => void;
 }
 
 const DELIVERY_COMMITTED = 'delivery:committed';
 const LEADERBOARD_UPDATED = 'leaderboard:updated';
 const CHAT_MESSAGE_CREATED = 'chat:created';
 const COMMENTARY_UPDATED = 'commentary:updated';
+const INNINGS_SUMMARY = 'innings:summary';
 
 export function createDeliveryEventBus(): DeliveryEventBus {
   const emitter = new EventEmitter();
@@ -64,6 +69,15 @@ export function createDeliveryEventBus(): DeliveryEventBus {
       emitter.on(COMMENTARY_UPDATED, listener);
       return () => {
         emitter.off(COMMENTARY_UPDATED, listener);
+      };
+    },
+    emitInningsSummary(event: SerializedInningsSummary): void {
+      emitter.emit(INNINGS_SUMMARY, event);
+    },
+    onInningsSummary(listener: InningsSummaryListener): () => void {
+      emitter.on(INNINGS_SUMMARY, listener);
+      return () => {
+        emitter.off(INNINGS_SUMMARY, listener);
       };
     },
   };

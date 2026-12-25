@@ -43,5 +43,12 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ['frontend/public/sw.js'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: globals.serviceworker,
+    },
+  },
   prettierConfig,
 );

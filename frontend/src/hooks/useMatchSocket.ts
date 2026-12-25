@@ -82,6 +82,23 @@ export interface CommentarySocketMessage {
   sentAt: number;
 }
 
+export interface InningsSummarySocketMessage {
+  type: 'innings_summary';
+  matchId: string;
+  sentAt: number;
+  inningsSummary: {
+    id: string;
+    matchId: string;
+    cycleId: string;
+    cycleNumber: number;
+    innings: 1 | 2;
+    summary: string;
+    highlights: [string, string, string];
+    source: 'ai' | 'fallback';
+    createdAt: string;
+  };
+}
+
 export interface UseMatchSocketOptions {
   matchId: string | null;
   initialSince?: number;
@@ -93,6 +110,7 @@ export interface UseMatchSocketOptions {
   onLeaderboard?: (message: LeaderboardSocketMessage) => void;
   onChat?: (message: ChatSocketMessage) => void;
   onCommentary?: (message: CommentarySocketMessage) => void;
+  onInningsSummary?: (message: InningsSummarySocketMessage) => void;
 }
 
 export interface UseMatchSocketResult {
@@ -186,6 +204,20 @@ function isCommentaryMessage(value: unknown): value is CommentarySocketMessage {
   );
 }
 
+function isInningsSummaryMessage(value: unknown): value is InningsSummarySocketMessage {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<InningsSummarySocketMessage>;
+  return (
+    candidate.type === 'innings_summary' &&
+    typeof candidate.matchId === 'string' &&
+    Boolean(candidate.inningsSummary) &&
+    typeof candidate.inningsSummary?.summary === 'string' &&
+    Array.isArray(candidate.inningsSummary?.highlights)
+  );
+}
+
 export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketResult {
   const {
     matchId,
@@ -198,6 +230,7 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
     onLeaderboard,
     onChat,
     onCommentary,
+    onInningsSummary,
   } = options;
 
   const [status, setStatus] = useState<MatchSocketStatus>('idle');
@@ -216,6 +249,8 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
   onChatRef.current = onChat;
   const onCommentaryRef = useRef(onCommentary);
   onCommentaryRef.current = onCommentary;
+  const onInningsSummaryRef = useRef(onInningsSummary);
+  onInningsSummaryRef.current = onInningsSummary;
 
   useEffect(() => {
     lastSeqRef.current = initialSince;
@@ -318,6 +353,11 @@ export function useMatchSocket(options: UseMatchSocketOptions): UseMatchSocketRe
 
         if (isCommentaryMessage(parsed) && parsed.matchId === matchId) {
           onCommentaryRef.current?.(parsed);
+          return;
+        }
+
+        if (isInningsSummaryMessage(parsed) && parsed.matchId === matchId) {
+          onInningsSummaryRef.current?.(parsed);
           return;
         }
 

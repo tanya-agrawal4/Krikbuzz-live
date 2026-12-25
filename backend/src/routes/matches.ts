@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { createRequireAuth, requireRole } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
 import type { AskService } from '../services/askService.js';
 import type { AuthService } from '../services/authService.js';
 import type { ChatService } from '../services/chatService.js';
+import { serializeInningsSummary } from '../services/inningsSummaryWorker.js';
+import type { MatchStore } from '../services/matchStore.js';
 import type { PredictionService } from '../services/predictionService.js';
 import type { SimulatorService } from '../services/simulatorService.js';
 
@@ -38,11 +41,13 @@ export interface MatchesRouterOptions {
   predictionService: PredictionService;
   chatService: ChatService;
   askService: AskService;
+  matchStore: MatchStore;
 }
 
 export function createMatchesRouter(options: MatchesRouterOptions): Router {
   const router = Router();
-  const { authService, simulatorService, predictionService, chatService, askService } = options;
+  const { authService, simulatorService, predictionService, chatService, askService, matchStore } =
+    options;
   const requireAuth = createRequireAuth(authService);
 
   router.get('/', async (_req, res) => {
@@ -99,6 +104,16 @@ export function createMatchesRouter(options: MatchesRouterOptions): Router {
     const limiterKey = req.ip || req.socket.remoteAddress || 'unknown';
     const result = await askService.answerQuestion(id, limiterKey, req.body);
     res.status(200).json(result);
+  });
+
+  router.get('/:id/summaries', async (req, res) => {
+    const { id } = matchIdParamSchema.parse(req.params);
+    const exists = await matchStore.matchExists(id);
+    if (!exists) {
+      throw new AppError(404, `Match not found: ${id}`, 'MATCH_NOT_FOUND');
+    }
+    const rows = await matchStore.getInningsSummaries(id, 10);
+    res.status(200).json({ matchId: id, summaries: rows.map(serializeInningsSummary) });
   });
 
   return router;

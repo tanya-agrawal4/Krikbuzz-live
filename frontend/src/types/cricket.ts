@@ -220,5 +220,22 @@ export interface AskMatchResponse {
   answer: string;
 }
 
+export interface InningsSummaryItem {
+  id: string;
+  matchId: string;
+  cycleId: string;
+  cycleNumber: number;
+  innings: 1 | 2;
+  summary: string;
+  highlights: [string, string, string];
+  source: 'ai' | 'fallback';
+  createdAt: string;
+}
+
+export interface InningsSummariesResponse {
+  matchId: string;
+  summaries: InningsSummaryItem[];
+}
+
 export type AppView =
   'live' | 'scorecard' | 'feed' | 'predictions' | 'chat' | 'ask' | 'admin' | 'signin' | 'signup';

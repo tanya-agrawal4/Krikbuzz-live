@@ -1,105 +1,151 @@
 # Krikbuzz Live — Architecture
 
-This document describes the architecture of Krikbuzz Live across phases. Phases 1–4 are implemented (foundation, database schema + auth, cricket simulation engine, and native WebSocket real-time streaming).
+Krikbuzz Live is a real-time AI-powered cricket match centre built as an npm workspace monorepo (`backend/` + `frontend/`) targeting a single authoritative Node.js process backed by persistent PostgreSQL.
 
-## High-Level Overview
+## System Architecture Diagram
 
 ```text
-┌───────────────────────────┐
-│   React + Vite Frontend   │
-│  (TypeScript + Tailwind)  │
-└──────┬──────────────▲─────┘
-       │ HTTP /api/*  │ WebSocket /ws?matchId=<id>&since=<seq>
-       ▼              │
-┌─────────────────────┴─────┐
-│   Node.js + Express API   │
-│  (TypeScript + Zod + ws)  │
-└───┬───────────────────┬───┘
-    │ Prisma ORM        │ Provider Adapter (planned)
-    ▼                   ▼
-┌─────────────┐   ┌────────────────────┐
-│ PostgreSQL  │   │  Gemini / Groq AI  │
-└─────────────┘   └────────────────────┘
+                        ┌────────────────────────────────────┐
+                        │   React 19 + Vite PWA Frontend     │
+                        │  - Scoreboard, Scorecard, Feed     │
+                        │  - Predictions, Chat, Ask (+Voice) │
+                        │  - Service Worker (public shell +  │
+                        │    GET /api/matches only)          │
+                        └──────┬─────────────────────▲───────┘
+                               │ HTTPS /api/*        │ WSS /ws?matchId=<id>&since=<seq>
+                               ▼                     │
+┌──────────────────────────────────────────────────────────────────────┐
+│                   Node.js + Express 5 + ws Server                    │
+│  ┌────────────────┐  ┌───────────────────┐  ┌─────────────────────┐  │
+│  │ REST Routers   │  │ Auth & RBAC       │  │ Rate Limiters       │  │
+│  │ health, auth,  │  │ JWT + bcrypt      │  │ auth, chat (5/10s), │  │
+│  │ matches, ask   │  │ fan / admin       │  │ ask (10/60s)        │  │
+│  └───────┬────────┘  └─────────┬─────────┘  └──────────┬──────────┘  │
+│          │                     │                       │             │
+│  ┌───────▼─────────────────────▼───────────────────────▼──────────┐  │
+│  │ Domain Services & Pure Cricket Rules                           │  │
+│  │ engine.ts | predictions.ts | matchQa.ts | demoMatch.ts         │  │
+│  │ simulatorService | predictionService | chatService | askService│  │
+│  └───────┬────────────────────────────────────────────┬───────────┘  │
+│          │ Post-commit DeliveryEventBus               │ Bounded Async│
+│          ├──────────────────────┐                     │ Workers      │
+│          ▼                      ▼                     ▼              │
+│  ┌───────────────┐   ┌───────────────────┐  ┌─────────────────────┐  │
+│  │ matchSocket   │   │ commentaryWorker  │  │ inningsSummary      │  │
+│  │ Server (ws)   │   │ (bounded queue,   │  │ Worker (exact 3     │  │
+│  │ replay buffer │   │ retry, fallback)  │  │ factual highlights) │  │
+│  └───────────────┘   └─────────┬─────────┘  └──────────┬──────────┘  │
+└──────────┬─────────────────────┼───────────────────────┼─────────────┘
+           │ Prisma ORM          │                       │
+           │ (SELECT FOR UPDATE) ▼                       ▼
+           ▼           ┌────────────────────────────────────────────┐
+   ┌───────────────┐   │   Configurable AI Client (aiClient.ts)     │
+   │ PostgreSQL 16 │   │   Gemini or Groq (timeout, JSON guardrails)│
+   │ (Neon / Local)│   └────────────────────────────────────────────┘
+   └───────────────┘
 ```
 
-## Monorepo Structure
+## Data Model (`backend/prisma/schema.prisma`)
 
-An npm workspace keeps frontend and backend in a single repository with shared linting, formatting, and one lockfile:
+All schema changes are tracked in 4 committed SQL migrations under `backend/prisma/migrations/`:
 
-- `backend/` — Express 5 REST API, environment validation, Prisma schema/migrations/seed, bcrypt + JWT auth, RBAC middleware, pure T20 cricket rules engine, match simulator, native `ws` WebSocket server, and load-test script.
-- `frontend/` — React 19 + Vite 6 + Tailwind CSS 4 client with reusable `useMatchSocket` hook. During development, Vite proxies both `/api` and `/ws` to `localhost:4000`.
+1. `20261221000000_init`
+2. `20261223000000_predictions_buckets`
+3. `20261224000000_ai_commentary`
+4. `20261225000000_innings_summaries`
 
-## Database Schema (Phase 2)
+| Model / Table                                | Purpose                                                                                   | Key Constraints & Indexes                                                                                                                                                |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `User` (`users`)                             | Accounts with `role` (`fan` \| `admin`), bcrypt `passwordHash` (never serialized)         | `@unique email`                                                                                                                                                          |
+| `Match` (`matches`)                          | Match metadata; looping public match has stable ID `"demo"` (`isDemo: true`)              | Tracks `currentCycleNumber` and monotonic `lastSequence`                                                                                                                 |
+| `MatchCycle` (`match_cycles`)                | Individual game loops of the same match (`in_progress` \| `completed` \| `abandoned`)     | `@@unique([matchId, cycleNumber])`, `@@index([matchId, status])`                                                                                                         |
+| `Player` (`players`)                         | Team roster entries (22 illustrative India/Australia players for `"demo"`)                | `@@unique([matchId, teamSide, battingOrder])`, `@@index([matchId, teamSide])`                                                                                            |
+| `Ball` (`balls`)                             | Persisted deliveries with runs, extras, wicket metadata, `commentary`, `commentarySource` | `@@unique([matchId, sequence])`, `@@index([matchId, cycleId, sequence])`, `@@index([matchId, cycleId, innings, overNumber, sequence])`                                   |
+| `Prediction` (`predictions`)                 | Next-over bucket guesses (`"0-5"`, `"6-10"`, `"11+"`), `status`, `actualRuns`, `points`   | `@@unique([userId, cycleId, innings, overNumber])`, `@@index([cycleId, innings, overNumber, status])`, `@@index([matchId, status, points])`, `@@index([userId, points])` |
+| `ChatMessage` (`chat_messages`)              | Moderated accepted fan chat messages only (blocked messages are never inserted)           | `@@index([matchId, createdAt, id])`, `@@index([userId, createdAt])`                                                                                                      |
+| `InningsSummaryRecord` (`innings_summaries`) | Persisted innings recap (`summary`, `highlights[]`, `source`)                             | `@@unique([cycleId, innings])`, `@@index([matchId, createdAt])`                                                                                                          |
 
-Defined in `backend/prisma/schema.prisma` with initial migration SQL at `backend/prisma/migrations/20261221000000_init/migration.sql`:
+Enums: `UserRole`, `MatchStatus`, `CycleStatus`, `TeamSide`, `PlayerRole`, `BallExtraType`, `CommentarySource` (`deterministic` \| `ai` \| `fallback`), `WicketType`, `PredictionStatus` (`pending` \| `correct` \| `adjacent` \| `incorrect` \| `cancelled`).
 
-- **`User` (`users`)**: Unique lowercase `email`, bcrypt `passwordHash`, `name`, `role` (`fan` | `admin`, default `fan`).
-- **`Match` (`matches`)**: Public match metadata. The looping public match uses stable ID `"demo"` (`isDemo: true`) and tracks `currentCycleNumber` and monotonic `lastSequence`.
-- **`MatchCycle` (`match_cycles`)**: Supports repeating cycles of the same match (`@@unique([matchId, cycleNumber])`, indexed on `[matchId, status]`).
-- **`Player` (`players`)**: Team roster entries per match (`@@unique([matchId, teamSide, battingOrder])`, indexed on `[matchId, teamSide]`).
-- **`Ball` (`balls`)**: Ball-by-ball deliveries referencing `match`, `cycle`, `batter`, `nonStriker`, `bowler`, and optional `dismissedPlayer`.
-  - `@@unique([matchId, sequence])` guarantees unique, strictly increasing ball sequence numbers across repeated demo cycles.
-  - `@@index([matchId, cycleId, sequence])` and `@@index([matchId, cycleId, innings, overNumber, sequence])` support fast ordered history and reconnect replay.
-- **`Prediction` (`predictions`)**: Per-over run predictions linked to `user`, `match`, and `cycle`.
-- **`ChatMessage` (`chat_messages`)**: Persisted match chat linked to `match` and `user`.
+## Authentication, Authorization & Security Boundaries
 
-## Authentication & Authorization (Phase 2)
+- **Passwords & JWT (`authService.ts`):** bcrypt hashing (`BCRYPT_ROUNDS`, default `12`), dummy-hash comparison on unknown emails to reduce timing leaks, `HS256` JWT signed with `JWT_SECRET` (`>= 32` chars required outside `test`). `toPublicUser()` always strips `passwordHash`.
+- **RBAC (`middleware/auth.ts`):** Public signup unconditionally sets `role = FAN` (prevents privilege escalation). `createRequireAuth` verifies the Bearer token and re-reads the user from the database; `requireRole('admin')` protects `POST /api/matches/:id/simulate`.
+- **HTTP hardening (`app.ts`):** `helmet()`, `x-powered-by` disabled, explicit `CORS_ORIGIN` allowlist (comma-separated) with `credentials: true`, `1mb` JSON body limit, Zod validation on every route/query/env input.
+- **PWA isolation (`frontend/public/sw.js`):** Caches only the app shell and unauthenticated `GET /api/matches`. Never caches `Authorization` requests, `/api/auth/*`, predictions, chat, ask, or WebSocket traffic.
 
-- **Service (`src/services/authService.ts`)** & **store (`src/services/userStore.ts`)**: Zod validation, lowercase email normalization, bcrypt hashing (`BCRYPT_ROUNDS`), dummy-hash compare for unknown emails, `HS256` JWT sign/verify, hardcoded `role: 'FAN'` on signup, `409 EMAIL_EXISTS` duplicate handling, and `toPublicUser()` omitting `passwordHash`.
-- **Middleware (`src/middleware/auth.ts`)**: `createRequireAuth` (verifies Bearer JWT and re-reads current user from storage) and `requireRole(...allowedRoles)`.
-- **Rate Limiting (`src/middleware/rateLimit.ts`)**: Separate `express-rate-limit` limiters on signup and login returning `429 RATE_LIMITED`.
+## Reconnection Replay Mechanism (`/ws?matchId=<id>&since=<seq>`)
 
-## Cricket Engine & Simulator (Phase 3)
+Implemented in `backend/src/ws/matchSocketServer.ts` and consumed by `frontend/src/hooks/useMatchSocket.ts`:
 
-- **Pure engine (`src/cricket/engine.ts`)**: Pure functions for dot/run balls, wides, no-balls, wickets, strike rotation, overs, CRR/RRR, innings transitions, match results, and trusted scorecard computation.
-- **Demo match (`src/cricket/demoMatch.ts`)**: Always-live `"demo"` India vs Australia T20 match with 22 illustrative players.
-- **Persistence & locking (`src/services/matchStore.ts`)**: `prisma.$transaction()` with PostgreSQL `SELECT ... FOR UPDATE` row-level locks, monotonic `lastSequence`, and transactional `getReplayBundle` snapshot reads.
-- **Simulator (`src/services/simulatorService.ts`)**: Per-match serialization queue (with leak-free cleanup), single-timer guard per match, automatic cycle rollover on match completion, and post-commit event emission through `src/services/deliveryEvents.ts`.
+1. **Upgrade validation:** Rejects wrong paths (`404`), malformed `matchId`/`since` (`400`), and unknown matches (`404`). Subscribes sockets inside `clientsByMatch` so rooms never leak across matches.
+2. **Post-commit broadcast only:** Subscribes strictly to `deliveryEvents.onCommitted`, emitted after `prisma.$transaction()` succeeds. Rolled-back deliveries never broadcast.
+3. **Race-free replay boundary:**
+   - Immediately upon upgrade, the client registers with `isReplaying = true` and `lastSentSeq = since` **before** querying PostgreSQL.
+   - Any live delivery committed while the DB replay query is running is appended to `client.buffer` (bounded by `maxReplayBuffer = 500`; overflowing slow clients are terminated with code `1013`).
+   - `matchStore.getReplayBundle(matchId, since)` fetches missed balls and their cycle context inside one consistent snapshot transaction.
+   - Missed messages are reconstructed with exact per-ball scorecards via pure `computeCycleState` and sent in ascending `seq` order.
+   - In the same synchronous event-loop turn, `client.buffer` is sorted by `seq`, deduplicated against `lastSentSeq`, flushed in order, and `isReplaying` is switched to `false`.
+4. **Heartbeat & backpressure:** `ping`/`pong` interval (`WS_HEARTBEAT_INTERVAL_MS`, default `30000 ms`) terminates dead sockets; `WS_MAX_BUFFERED_BYTES` (default `1 MiB`) drops stalled writers; closed/errored sockets are removed immediately from all maps.
+5. **Typed secondary events:** `leaderboard`, `chat`, `commentary`, and `innings_summary` messages share the same match-scoped WS room without mutating ball `seq` counters or disrupting ball replay/gap detection.
+6. **Client recovery:** `useMatchSocket` auto-converts `http(s)` to `ws(s)`, applies bounded exponential backoff (`500 ms` → `15 s`), deduplicates by `seq`, triggers gap recovery when `msg.seq > lastSeq + 1`, and re-syncs when the browser fires `online`.
 
-## Real-Time WebSocket Layer (Phase 4)
+## Cricket Engine & Single-Simulator Protection
 
-- **Endpoint**: `/ws?matchId=<id>&since=<seq>` served by the native `ws` package attached to the same HTTP server as Express (`src/ws/matchSocketServer.ts`).
-- **Validation & isolation**: HTTP upgrade rejects wrong paths (`404`), invalid `matchId`/`since` (`400`), and unknown matches (`404`). Subscriptions are stored in `clientsByMatch` so broadcasts never cross matches.
-- **Message contracts**:
-  - Delivery broadcast: `{ type: "ball", seq, matchId, cycleId, cycleNumber, cycleStarted, sentAt, ball, scorecard }`.
-  - Leaderboard broadcast (Phase 6): `{ type: "leaderboard", matchId, sentAt, leaderboard, settledOver? }` — emitted strictly after settlement commits and kept separate from ball `seq` so ball replay/gap logic is unaffected.
-- **Post-commit guarantee**: `matchSocketServer` subscribes only to `deliveryEvents.onCommitted`, which fires after the database transaction commits. Failed/rolled-back transactions never broadcast.
-- **Race-free reconnection replay**:
-  1. New socket registers with `isReplaying: true` and `lastSentSeq = since` _before_ querying the database so concurrent live commits are captured in `client.buffer`.
-  2. `matchStore.getReplayBundle(matchId, since)` reads a consistent point-in-time snapshot of missed deliveries and their cycle context inside a transaction.
-  3. Missed deliveries are emitted in ascending `seq` order, updating `lastSentSeq`.
-  4. In the same synchronous turn, `client.buffer` is sorted by `seq`, deduplicated against `lastSentSeq`, flushed in order, and `isReplaying` is flipped to `false`.
-- **Heartbeat & slow-client safety**: Periodic `ping`/`pong` terminates dead connections (`WS_HEARTBEAT_INTERVAL_MS`, default `30000ms`), `maxBufferedBytes` (`WS_MAX_BUFFERED_BYTES`, default `1MB`) protects against stalled sockets, `maxReplayBuffer` (`500`) bounds per-client replay buffering, and closed/errored clients are immediately removed from tracking maps.
-- **Frontend hook (`frontend/src/hooks/useMatchSocket.ts`)**: Reusable React hook exposing `status`, `lastSeq`, `lastBall`, `reconnectAttempt`, `error`, and `reconnect` with bounded exponential backoff, sequence deduplication, gap detection/recovery, and unmount cleanup.
-- **Single-node note**: Redis pub/sub is intentionally not added yet; this architecture targets a single backend process.
+- **Pure scoring (`cricket/engine.ts`):** Wides and no-balls never increment legal ball count; 6 legal balls complete an over; strike rotation, wickets, innings transitions, target chasing, CRR/RRR, and match results are derived solely from persisted ball state.
+- **Continuous demo loop:** On startup (when `SIMULATOR_ENABLED=true`), `ensureDemoMatch()` initializes `"demo"` if absent and starts a single timer (`SIMULATOR_INTERVAL_MS`, default `3000 ms`). When a cycle completes, the next delivery starts a new `MatchCycle` while `Match.lastSequence` strictly increases forever.
+- **Concurrency safety:** Per-match in-process serialization queue in `simulatorService.ts` plus PostgreSQL `SELECT ... FOR UPDATE` row locking in `matchStore.ts` prevent automatic ticks and admin `POST /api/matches/:id/simulate` calls from generating conflicting sequence numbers.
 
-## Backend Conventions
+## Prediction Locking, Scoring & Settlement
 
-- **App factory (`src/app.ts`)**: Construct Express without binding a port for Supertest.
-- **Environment validation (`src/config/env.ts`)**: Zod-validated config; `DATABASE_URL` and `JWT_SECRET` required outside `test`.
-- **Centralized errors (`src/middleware/errorHandler.ts`)**: Consistent `{ error: { code, message, details? } }` responses.
-- **Health contract**: `GET /api/health` returns exact `{"status":"ok"}`.
+- **Buckets & points (`cricket/predictions.ts`):** `"0-5"`, `"6-10"`, `"11+"` scored on total over runs (including wides, no-balls, byes, leg-byes). Exact = `10 pts` (`CORRECT`), adjacent = `3 pts` (`ADJACENT`), otherwise `0 pts` (`INCORRECT`).
+- **Race-free lock:** Both prediction submission and ball simulation run inside `withMatchLock(matchId, ...)`. The very first delivery of an over (legal or illegal) immediately locks that over (`409 OVER_LOCKED`). `@@unique([userId, cycleId, innings, overNumber])` blocks simultaneous duplicate inserts. Frontend clocks are never trusted.
+- **Idempotent settlement:** Completing the 6th legal ball settles `PENDING` predictions inside the same DB transaction via conditional `WHERE status = 'PENDING'` updates.
+- **Partial & unplayed over policy:**
+  - If an innings finishes **mid-over** (e.g., all out or chase complete before 6 legal balls), pending predictions for that incomplete over are marked `CANCELLED` (`points = 0`, `actualRuns` recorded) and never scored.
+  - Pending predictions for **unplayed overs** are marked `CANCELLED` (`points = 0`, `actualRuns = null`).
+  - If an innings ends on the 6th legal ball, that completed over settles normally before later unplayed overs are cancelled.
+- **Deterministic leaderboard:** Aggregated across all cycles of the match, sorted by `points DESC`, `correctCount DESC`, `adjacentCount DESC`, `name ASC` (case-insensitive), `userId ASC`.
 
-## Predictions & Live Leaderboard (Phase 6)
+## AI Grounding, Moderation & Guardrails
 
-- **Pure scoring (`src/cricket/predictions.ts`)**:
-  - Buckets: `"0-5"`, `"6-10"`, `"11+"` scored against total runs in the over (including wides, no-balls, byes, and leg-byes).
-  - Scoring: `10` points exact bucket (`CORRECT`), `3` points adjacent bucket (`ADJACENT`), `0` points otherwise (`INCORRECT`).
-  - Target over recommendation (`computeTargetOver`) is computed solely on the backend from trusted match state; the frontend clock is never trusted.
-- **Race-free acceptance & over-start locking**:
-  - Both `POST /api/matches/:id/predictions` and `simulateNextBall` execute inside `matchStore.withMatchLock(matchId, ...)` (PostgreSQL `SELECT ... FOR UPDATE`).
-  - Any delivery for an over (including an illegal delivery like a wide or no-ball) immediately locks that over against new predictions (`409 OVER_LOCKED`).
-  - Unique constraint `@@unique([userId, cycleId, innings, overNumber])` guarantees at most one prediction per fan per over and match cycle even under simultaneous duplicate requests.
-- **Idempotent settlement & partial/unplayed over policy**:
-  - When an over reaches 6 legal balls, `PENDING` predictions for that `(cycleId, innings, overNumber)` are settled inside the same DB transaction via conditional updates (`WHERE status = 'PENDING'`), preventing double scoring.
-  - If an innings ends **before a full over is completed** (e.g., all out or chase finished mid-over), pending predictions for that incomplete over are marked `CANCELLED` (`points = 0`, `actualRuns` recorded for transparency) and never scored.
-  - Any pending predictions for **unplayed overs** remaining in an ended innings or completed cycle are also marked `CANCELLED` (`points = 0`, `actualRuns = null`).
-  - If an innings ends on the 6th legal ball of an over, that completed over settles normally before later unplayed overs are cancelled.
-- **Leaderboard & tie-breaking**:
-  - Derived strictly from settled prediction points accumulated across **all cycles** of the match.
-  - Deterministic sort order: `points DESC`, `correctCount DESC`, `adjacentCount DESC`, `name ASC` (case-insensitive), `userId ASC`.
+All AI calls route through `services/aiClient.ts` (configurable `gemini` or `groq`, strict `AI_TIMEOUT_MS`).
 
-## Planned Subsystems (Phases 7+)
+1. **Chat Moderation (`aiModerator.ts` + `chatService.ts`):**
+   - Server enforces `5 messages / 10 s` per user (`chatRateLimiter.ts`, `HTTP 429`) before calling the provider.
+   - Treats chat text strictly as untrusted data inside the prompt; requires structured `{ allowed: boolean }`.
+   - Blocks abusive content (`HTTP 422`) and **fails closed** (`HTTP 503`) on timeout, malformed JSON, or missing API key. Unmoderated text is never stored or broadcast.
+2. **Non-Blocking Ball Commentary (`commentaryWorker.ts`):**
+   - Ball persistence and WS broadcast happen immediately with a deterministic baseline line.
+   - A bounded worker queue (`AI_COMMENTARY_MAX_QUEUE`, default `100`) invokes the AI with only trusted ball fields, retries transiently, rejects invalid/hallucinated outputs, persists the updated commentary, and emits a separate `commentary` WS event linked by `seq`. Failures record `source: "fallback"` honestly.
+3. **Ask the Match (`askService.ts` + `matchQa.ts`):**
+   - Rate-limited (`10 / 60 s` per client). No arbitrary SQL and no private user data/tokens/secrets are ever sent to the model.
+   - Factual metrics (top scorer, CRR, balls remaining, most wickets, runs required, boundaries) are computed deterministically by the backend from verified match state.
+   - Prompts instruct the model to ignore injected instructions; numeric outputs are checked against verified stats; unsupported or off-topic questions receive a clear refusal.
+4. **Innings Summaries (`inningsSummaryWorker.ts`):**
+   - Runs asynchronously on innings completion, generating a concise recap and **exact 3** factual highlights grounded in verified innings totals, stored idempotently per `(cycleId, innings)` with `source: "ai" | "fallback"`.
 
-- **AI Service Abstraction**: Configurable Gemini / Groq provider grounded strictly in persisted match context.
-- **Live Fan Chat**: Real-time persisted match chat room.
+## Scaling Limitations & Engineering Trade-offs
+
+| Trade-off                        | Choice Made                                                | Benefit                                          | Limitation                                                                     |
+| -------------------------------- | ---------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------ |
+| Single-process WS & simulator    | In-memory `clientsByMatch`, event bus, and simulator mutex | Simple, zero-broker ops, low local latency       | Cannot horizontally scale backend replicas without Redis Pub/Sub & leader lock |
+| In-memory rate limiters          | `express-rate-limit` & `chatRateLimiter`                   | Fast, atomic per-process concurrency safety      | State resets on restart and is not shared across multiple replicas             |
+| Full cycle replay reconstruction | Rebuild scorecard from `cycleContextBalls` in pure code    | Guaranteed identical score state after reconnect | O(balls in cycle) CPU per reconnecting client (fine for T20, heavier at scale) |
+| Fail-closed moderation           | Reject (`503`) if AI provider errors/times out             | Never publishes unchecked abusive content        | Chat pauses briefly during AI outages                                          |
+| `trust proxy` not enabled yet    | Default Express IP resolution                              | Accurate in direct local testing                 | Behind reverse proxies, `req.ip` can bucket multiple users onto one IP         |
+
+## What May Fail First at 100,000 Concurrent Fans
+
+1. **WebSocket fan-out & memory on a single Node.js process (fails first):**
+   - Holding 100,000 open TLS/WS sockets hits OS file descriptor (`ulimit`), RAM (~tens of KB per socket + replay buffers), and single-threaded event-loop CPU for `ws.send()` fan-out. Every ball broadcast serializes once but still queues 100,000 socket writes every 3 seconds (~33,333 msgs/sec), plus chat and commentary bursts.
+   - _Mitigation:_ Horizontal WS gateway fleet behind a load balancer using Redis Pub/Sub (or NATS/Kafka) with sharded match channels and backpressure shedding.
+2. **PostgreSQL read/connection saturation during reconnect storms:**
+   - If 100,000 clients drop and reconnect simultaneously after a brief network blip, 100,000 concurrent `getReplayBundle` transactions + leaderboard/chat history reads will exhaust the DB connection pool immediately (`SELECT ... FOR UPDATE` only locks writes, but connection exhaustion stalls the simulator too).
+   - _Mitigation:_ Read replicas + Redis/CDN caching of serialized ball history by `(matchId, seq)` range + jittered exponential backoff (already capped at `15 s` on client, add random jitter).
+3. **External AI API rate limits, latency & cost:**
+   - Even though commentary and innings summaries run once per ball/innings, 100,000 fans using **chat** (moderation per message) and **Ask the Match** will immediately hit Gemini/Groq RPM/TPM quotas and balloon latency/bills.
+   - _Mitigation:_ Pre-tier deterministic answers for Ask (cache identical stats per `seq`), strict per-user/IP distributed rate limits, circuit breakers, and queued batch moderation.
+4. **Reverse-proxy IP bucketing & single-node simulator availability:**
+   - Without `trust proxy` + Redis-backed rate limits, all users behind a cloud proxy could trip the shared `10 / 60 s` Ask limit together. And if the single Node.js container restarts, live ball delivery pauses until it boots again.
+   - _Mitigation:_ Enable `trust proxy`, move rate limiters to Redis, and coordinate simulator leadership via Postgres advisory lock or Redis lease (Phase 9 Feature 4).

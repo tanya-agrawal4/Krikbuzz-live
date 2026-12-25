@@ -178,6 +178,7 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
       predictionService,
       chatService,
       askService,
+      matchStore,
       signupLimiter,
       loginLimiter,
     }),

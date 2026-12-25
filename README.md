@@ -1,137 +1,202 @@
 # Krikbuzz Live
 
-Real-time AI-powered cricket match centre built incrementally for the India AI Open Full Stack Developer challenge.
+Real-time AI-powered cricket match centre built for the **India AI Open Full Stack Developer** challenge.
 
-> **Current state:** Phases 1–8 implemented — workspace foundation, PostgreSQL Prisma schema + migrations, JWT/bcrypt auth with `fan`/`admin` roles, India vs Australia T20 simulator, native `ws` real-time streaming with reconnect replay, dark navy + emerald match centre UI, next-over predictions + live leaderboard, AI-moderated match chat (Gemini or Groq), non-blocking AI ball commentary, and grounded Ask the Match (`POST /api/matches/:id/ask`). Live PostgreSQL migration/seed and live AI API calls remain pending local DB and API-key configuration.
+An always-live India vs Australia T20 simulator streams persisted, monotonically sequenced deliveries over native WebSockets (`ws`) with race-free reconnect replay, next-over run predictions with a deterministic leaderboard, AI-moderated fan chat (fail-closed Gemini/Groq), non-blocking AI ball commentary, grounded Ask the Match Q&A (with optional voice input), AI innings summaries, and offline PWA support.
+
+> **Deployment status:** Production Blueprint ([render.yaml](./render.yaml)) is ready for a single-instance Node.js host with native WebSockets and persistent PostgreSQL. **No public URL is deployed yet.**
 
 ## Tech Stack
 
-- **Frontend:** React 19, Vite 6, TypeScript, Tailwind CSS 4
-- **Backend:** Node.js, Express 5, TypeScript, Zod, bcrypt, jsonwebtoken, express-rate-limit
-- **Database:** PostgreSQL 16 with Prisma ORM
-- **Realtime:** native WebSockets (`ws`)
-- **AI Moderation:** configurable Gemini or Groq provider (fail-closed structured output `{allowed: boolean}`)
-- **Testing:** Vitest, Supertest, React Testing Library
+- **Frontend:** React 19, Vite 6, TypeScript, Tailwind CSS 4, Web Speech API (optional), Service Worker PWA
+- **Backend:** Node.js (`>= 20.19.0`), Express 5, TypeScript, Zod, bcrypt, jsonwebtoken, helmet, cors, express-rate-limit
+- **Database:** PostgreSQL 16 with Prisma ORM (`6.x`)
+- **Realtime:** Native WebSockets (`ws`) on `/ws?matchId=<id>&since=<seq>`
+- **AI:** Configurable Gemini or Groq provider (chat moderation, async commentary, grounded Ask the Match, async innings summaries)
+- **Testing:** Vitest, Supertest, React Testing Library, 50-client local WS load test
+
+## Feature Status
+
+| Area                              | Status                                                                 |
+| --------------------------------- | ---------------------------------------------------------------------- |
+| **M1** Auth & server-side roles   | Implemented & integration-tested (seed requires user-supplied env)     |
+| **M2** Persistent T20 live feed   | Implemented & unit/API-tested; 4 Prisma migrations applied on Neon DB  |
+| **M3** Native WS + replay         | Implemented; 50-client local loopback load test passed (`p99 = 14 ms`) |
+| **M4** Predictions & leaderboard  | Implemented & tested (locking, idempotent settlement, tie-breaking)    |
+| **M5** Fan chat + AI moderation   | Implemented; mocked tests + live Gemini moderation probe passed        |
+| **M6** AI commentary + Ask        | Implemented; mocked tests pass (live Gemini Ask via DB not verified)   |
+| **M7** Responsive UI + a11y       | Implemented, built, and RTL-tested (Chrome visual sweep unavailable)   |
+| **Optional: AI Innings Summary**  | Implemented & tested (async, exactly 3 grounded highlights)            |
+| **Optional: Offline PWA**         | Implemented & tested (`manifest.webmanifest`, `sw.js`, public cache)   |
+| **Optional: Voice Ask the Match** | Implemented & tested (click-to-listen, edit before send, fallback)     |
+| **Optional: Redis Scaling**       | Pending (Redis not installed locally; single-instance mode preserved)  |
 
 ## Repository Layout
 
 ```text
-├── backend/                  # Express + TypeScript + Prisma API + ws server
+├── backend/                  # Express 5 + TypeScript + Prisma + ws server
 │   ├── prisma/
-│   │   ├── migrations/       # Initial + prediction bucket SQL migrations
-│   │   ├── schema.prisma     # User, Match, MatchCycle, Player, Ball, Prediction, ChatMessage
-│   │   └── seed.ts           # Idempotent env-driven seed for demo accounts & "demo" match
+│   │   ├── migrations/       # 4 SQL migrations (init, predictions, commentary, summaries)
+│   │   ├── schema.prisma     # User, Match, MatchCycle, Player, Ball, Prediction, ChatMessage, InningsSummaryRecord
+│   │   └── seed.ts           # Idempotent env-driven seed (refuses empty passwords)
 │   ├── scripts/              # ws-load-test.ts (50-client local benchmark)
 │   ├── src/
-│   │   ├── config/env.ts
-│   │   ├── cricket/          # Pure T20 engine, demo match roster, prediction scoring
+│   │   ├── config/env.ts     # Zod environment validation
+│   │   ├── cricket/          # Pure engine, demoMatch roster, predictions, matchQa
 │   │   ├── db/prisma.ts
-│   │   ├── middleware/       # auth.ts, rateLimit.ts, errorHandler.ts, requestLogger.ts
-│   │   ├── routes/           # health.ts, auth.ts, matches.ts, index.ts
-│   │   ├── services/         # auth, matchStore, simulator, predictions, chat, aiModerator, rateLimiter, events
-│   │   ├── ws/               # matchSocketServer.ts (/ws?matchId=<id>&since=<seq>)
-│   │   ├── app.ts
-│   │   └── server.ts
-│   └── tests/                # Unit & integration tests + in-memory match store helper
-├── frontend/                 # React + Vite + Tailwind client
+│   │   ├── middleware/       # auth, rateLimit, errorHandler, requestLogger
+│   │   ├── routes/           # health, auth, matches, index
+│   │   ├── services/         # auth, matchStore, simulator, predictions, chat, ask, ai*, workers
+│   │   └── ws/               # matchSocketServer.ts (/ws?matchId=<id>&since=<seq>)
+│   └── tests/                # 9 Vitest test files (65 tests)
+├── frontend/                 # React 19 + Vite 6 + Tailwind 4 PWA
+│   ├── public/               # icon.svg, manifest.webmanifest, sw.js
 │   └── src/
-│       ├── components/       # Header, ScoreboardHero, LiveMatchView, ScorecardView, BallFeedView, PredictionsView, ChatPanel, AdminView, AuthView
+│       ├── components/       # Header, ScoreboardHero, LiveMatchView, ScorecardView, BallFeedView,
+│       │                     # PredictionsView, ChatPanel, AskMatchView, AdminView, AuthView, StickyScoreBar
 │       ├── hooks/            # useAuth.tsx, useMatchSocket.ts
-│       ├── lib/              # api.ts, auth.ts, env.ts, format.ts
-│       ├── types/cricket.ts
-│       ├── App.tsx
-│       └── main.tsx
+│       ├── lib/              # api.ts, auth.ts, env.ts, format.ts, pwa.ts
+│       └── *.test.tsx        # 6 Vitest / RTL test files (14 tests)
 ├── docker-compose.yml        # Local PostgreSQL 16 service
-├── ARCHITECTURE.md
-├── PROJECT_STATUS.md
-└── .env.example
+├── render.yaml               # Production Render Blueprint (single backend instance)
+├── ARCHITECTURE.md           # Diagrams, data model, replay, AI guardrails, 100k-fan analysis
+├── PROJECT_STATUS.md         # Phase roadmap and official M1–M7 tracking
+├── SUBMISSION_CHECKLIST.md   # Pre-submission audit evidence checklist
+└── .env.example              # Safe placeholder environment variables
 ```
 
-## Prerequisites
+## Local Setup
+
+### Prerequisites
 
 - Node.js `>= 20.19.0` (verified on `v24.13.0`)
 - npm `10+`
-- PostgreSQL 16 (local installation or Docker Compose)
-- Gemini or Groq API key (required for live AI chat moderation; moderation fails closed when missing)
+- PostgreSQL 16 (local server, Docker Compose, or a managed DB such as Neon)
+- A Gemini or Groq API key (optional for offline tests; required for live AI moderation/generation)
 
-## Setup
+### 1. Install Dependencies
 
-1. Install dependencies:
+```bash
+npm install
+```
 
-   ```bash
-   npm install
-   ```
+### 2. Configure Environment Variables
 
-2. Create your local environment file:
+```bash
+cp .env.example .env
+```
 
-   ```bash
-   cp .env.example .env
-   ```
+Never commit `.env`. Key variables:
 
-   Configure:
-   - `DATABASE_URL` — PostgreSQL connection string (also copy into `backend/.env` or export it for Prisma CLI commands)
-   - `JWT_SECRET` — strong random string of at least 32 characters (required outside `test`)
-   - `SEED_DEMO_ADMIN_PASSWORD` and `SEED_DEMO_FAN_PASSWORD` — strong passwords (min 8 chars) before running `npm run db:seed`
-   - `AI_PROVIDER` (`gemini` or `groq`), plus the matching `GEMINI_API_KEY` or `GROQ_API_KEY` for live chat moderation
-   - Optional overrides: `GEMINI_MODEL`, `GROQ_MODEL`, `AI_TIMEOUT_MS` (default `5000`), `CHAT_RATE_LIMIT_WINDOW_MS` (default `10000`), `CHAT_RATE_LIMIT_MAX` (default `5`)
+| Variable                                        | Required              | Notes                                                                        |
+| ----------------------------------------------- | --------------------- | ---------------------------------------------------------------------------- |
+| `DATABASE_URL`                                  | Yes (non-test)        | PostgreSQL URL (`postgresql://...`). Add `?sslmode=require` on Neon/cloud.   |
+| `JWT_SECRET`                                    | Yes (non-test)        | Random secret, minimum 32 characters.                                        |
+| `CORS_ORIGIN`                                   | Yes (prod)            | Exact frontend origin(s), comma-separated (default `http://localhost:5173`). |
+| `SEED_DEMO_ADMIN_EMAIL` / `_PASSWORD` / `_NAME` | For `npm run db:seed` | Password min 8 chars; seed refuses empty passwords.                          |
+| `SEED_DEMO_FAN_EMAIL` / `_PASSWORD` / `_NAME`   | For `npm run db:seed` | Password min 8 chars; seed refuses empty passwords.                          |
+| `SIMULATOR_ENABLED` / `SIMULATOR_INTERVAL_MS`   | No                    | Defaults to `true` (non-test) and `3000` ms (1 ball every 3 s).              |
+| `AI_PROVIDER`                                   | No                    | `gemini` (default) or `groq`.                                                |
+| `GEMINI_API_KEY` / `GEMINI_MODEL`               | For live Gemini       | Default model `gemini-2.0-flash`.                                            |
+| `GROQ_API_KEY` / `GROQ_MODEL`                   | For live Groq         | Default model `llama-3.1-8b-instant`.                                        |
+| `AI_TIMEOUT_MS` / `AI_COMMENTARY_MAX_QUEUE`     | No                    | Defaults `5000` ms and `100` queued tasks.                                   |
+| `CHAT_RATE_LIMIT_WINDOW_MS` / `_MAX`            | No                    | Defaults `10000` ms and `5` messages/user.                                   |
+| `ASK_RATE_LIMIT_WINDOW_MS` / `_MAX`             | No                    | Defaults `60000` ms and `10` requests/client.                                |
+| `VITE_API_BASE_URL`                             | Prod frontend         | Leave empty in dev (Vite proxy). Set to HTTPS backend URL in prod.           |
 
-3. Start PostgreSQL (if Docker is installed), apply migrations, and seed:
+### 3. Database Migration & Seed
 
-   ```bash
-   npm run db:up
-   npm run db:deploy
-   npm run db:seed
-   ```
+Start PostgreSQL (if using Docker Compose), apply committed migrations, and seed:
 
-4. Run backend and frontend together in development mode:
+```bash
+npm run db:up
+npm run db:generate
+npm run db:deploy
+npm run db:seed
+```
 
-   ```bash
-   npm run dev
-   ```
+### Safe Demo Login Instructions
 
-   - Backend API: `http://localhost:4000`
-   - WebSocket endpoint: `ws://localhost:4000/ws?matchId=demo&since=0`
-   - Frontend app: `http://localhost:5173` (proxies `/api` and `/ws` to port `4000`)
+No passwords are hardcoded in the repository or seed script. To create local demo accounts:
 
-## API Endpoints (Current)
+1. Add strong passwords (min 8 characters) to `SEED_DEMO_ADMIN_PASSWORD` and `SEED_DEMO_FAN_PASSWORD` in your local `.env`.
+2. Run `npm run db:seed` (idempotent — existing users are never overwritten).
+3. Sign in via the UI or `POST /api/auth/login` with your configured `SEED_DEMO_FAN_EMAIL` (standard `fan` role) or `SEED_DEMO_ADMIN_EMAIL` (protected `admin` simulation panel).
+4. Public signups via `POST /api/auth/signup` always create `fan` accounts; any client-supplied `role` field is rejected/ignored server-side.
 
-| Method | Path                            | Auth   | Description                                                                         |
-| ------ | ------------------------------- | ------ | ----------------------------------------------------------------------------------- |
-| `GET`  | `/api/health`                   | Public | Returns exact `{"status":"ok"}` (`200`)                                             |
-| `POST` | `/api/auth/signup`              | Public | `{ email, password, name }` → `201` `{ token, user }` (always creates `fan` role)   |
-| `POST` | `/api/auth/login`               | Public | `{ email, password }` → `200` `{ token, user }`                                     |
-| `GET`  | `/api/matches`                  | Public | Lists matches with computed live scorecards                                         |
-| `GET`  | `/api/matches/:id/balls?since=` | Public | Returns `{ balls }` after `since` sequence in ascending order                       |
-| `POST` | `/api/matches/:id/simulate`     | Admin  | Advances match by one persisted delivery and broadcasts via WebSocket               |
-| `POST` | `/api/matches/:id/predictions`  | User   | `{ innings, over, bucket }` (`"0-5"`, `"6-10"`, `"11+"`) → locks on over start      |
-| `GET`  | `/api/matches/:id/predictions`  | User   | Signed-in user's prediction history and current open target over                    |
-| `GET`  | `/api/matches/:id/leaderboard`  | Public | Match leaderboard ranked deterministically across all cycles                        |
-| `GET`  | `/api/matches/:id/chat?limit=`  | Public | Recent moderated chat history (default `50`, max `100`)                             |
-| `POST` | `/api/matches/:id/chat`         | User   | `{ text }` → rate-limited (5/10s), AI-moderated (`422` if blocked, `503` fail-safe) |
-| `POST` | `/api/matches/:id/ask`          | Public | `{ question }` → `{ answer }` grounded in verified match stats (10/60s rate limit)  |
+## Development & Production Commands
 
-## Available Scripts
+| Command                    | Purpose                                                                |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `npm run dev`              | Run backend (`:4000`) and frontend (`:5173` with `/api` & `/ws` proxy) |
+| `npm run dev:backend`      | Run only backend (`tsx watch src/server.ts`)                           |
+| `npm run dev:frontend`     | Run only frontend (Vite dev server)                                    |
+| `npm run build`            | Build backend (`tsc`) and frontend (`vite build`)                      |
+| `npm run start -w backend` | Start compiled backend (`node dist/server.js`)                         |
+| `npm run db:validate`      | Validate `backend/prisma/schema.prisma`                                |
+| `npm run db:migrate`       | Create/apply dev migrations (`prisma migrate dev`)                     |
+| `npm run db:deploy`        | Apply committed migrations (`prisma migrate deploy`)                   |
+| `npm run db:seed`          | Run idempotent env-driven seed script                                  |
 
-| Command                | Description                                            |
-| ---------------------- | ------------------------------------------------------ |
-| `npm run dev`          | Run backend and frontend dev servers concurrently      |
-| `npm run dev:backend`  | Run only the backend (`tsx watch`)                     |
-| `npm run dev:frontend` | Run only the frontend (Vite)                           |
-| `npm run build`        | Build backend and frontend for production              |
-| `npm run typecheck`    | Run TypeScript checks across both workspaces           |
-| `npm run lint`         | Run ESLint across the repository                       |
-| `npm run format:check` | Check Prettier formatting                              |
-| `npm run test`         | Run Vitest suites in backend and frontend              |
-| `npm run loadtest:ws`  | Run 50-client local WebSocket benchmark                |
-| `npm run db:up`        | Start PostgreSQL container via Docker Compose          |
-| `npm run db:down`      | Stop Docker Compose services                           |
-| `npm run db:validate`  | Validate `backend/prisma/schema.prisma`                |
-| `npm run db:generate`  | Generate Prisma Client                                 |
-| `npm run db:migrate`   | Run `prisma migrate dev` against PostgreSQL            |
-| `npm run db:deploy`    | Apply committed migrations via `prisma migrate deploy` |
-| `npm run db:seed`      | Run idempotent env-driven database seed                |
+## API & WebSocket Contract
+
+| Method | Path                                 | Auth   | Description                                                                          |
+| ------ | ------------------------------------ | ------ | ------------------------------------------------------------------------------------ |
+| `GET`  | `/api/health`                        | Public | Returns exact `{"status":"ok"}` (`200`)                                              |
+| `POST` | `/api/auth/signup`                   | Public | `{ email, password, name }` → `201` `{ token, user }` (always `fan`)                 |
+| `POST` | `/api/auth/login`                    | Public | `{ email, password }` → `200` `{ token, user }`                                      |
+| `GET`  | `/api/matches`                       | Public | Returns `{ matches }` including always-live `"demo"` with live scorecards            |
+| `GET`  | `/api/matches/:id/balls?since=<seq>` | Public | Returns `{ balls }` after `since` in ascending `sequence` order                      |
+| `POST` | `/api/matches/:id/predictions`       | User   | `{ innings, over, bucket }` (`"0-5"`, `"6-10"`, `"11+"`) → `201`                     |
+| `GET`  | `/api/matches/:id/predictions`       | User   | Authenticated user's predictions & open target over                                  |
+| `GET`  | `/api/matches/:id/leaderboard`       | Public | Deterministically ranked leaderboard across all cycles                               |
+| `GET`  | `/api/matches/:id/chat?limit=`       | Public | Recent moderated chat messages (default `50`, max `100`)                             |
+| `POST` | `/api/matches/:id/chat`              | User   | `{ text }` → `201` (`429` rate limit, `422` abusive, `503` AI unavailable)           |
+| `POST` | `/api/matches/:id/ask`               | Public | `{ question }` → `200` `{ answer }` grounded in verified match stats                 |
+| `POST` | `/api/matches/:id/simulate`          | Admin  | Advances match by one persisted delivery & broadcasts post-commit (`201`)            |
+| `GET`  | `/api/matches/:id/summaries`         | Public | Recent persisted AI innings summaries (summary + 3 factual highlights)               |
+| `WS`   | `/ws?matchId=<id>&since=<seq>`       | Public | Ordered replay + live `ball`, `leaderboard`, `chat`, `commentary`, `innings_summary` |
+
+## Testing & Verification Commands
+
+```bash
+npm run format:check
+npm run lint
+npm run typecheck
+npm run test
+npm run build
+npm run loadtest:ws
+```
+
+### Latest Verified Results (Pre-Submission Audit)
+
+- `format:check`, `lint`, `typecheck`, `build`: **passed**
+- `npm run test`: **backend 65/65 (9 files)**, **frontend 14/14 (6 files)**
+- `npm run loadtest:ws` (**local loopback `127.0.0.1` only**, in-memory store): **50 clients**, 20 deliveries/client, **1,000 total messages**, **0 missing**, **0 duplicate**, **0 out-of-order**, **0 scorecard mismatches**, latency **p50 = 6 ms, p95 = 11 ms, p99 = 14 ms, max = 14 ms**. _(Local loopback measurements do not represent remote deployment latency.)_
+- Live Neon PostgreSQL migrations: **4/4 applied** via `prisma migrate deploy` earlier in this session.
+- Live Gemini moderation check (`gemini-4-hydrogen` via `.env`): clean cricket message returned `{"allowed":true}`, abusive message returned `{"allowed":false}`.
+- Live end-to-end DB smoke test (`live-verify.mjs`): **blocked by `P1001` / DNS name resolution failure** for the Neon pooler host at audit time — not claimed as verified.
+
+## Production Deployment Notes
+
+Use [render.yaml](./render.yaml) (or an equivalent host such as Railway or Fly.io) that supports:
+
+- Long-running Node.js processes with native WebSockets (`wss://` over HTTPS)
+- Persistent PostgreSQL (`DATABASE_URL` with TLS)
+- **Exactly one** backend instance (`numInstances: 1`) so duplicate simulators cannot start
+- Explicit `CORS_ORIGIN` matching the deployed frontend origin
+
+## Honest AI Usage Log
+
+1. **Runtime AI in the app (optional, configurable Gemini or Groq):**
+   - **Chat moderation (`aiModerator.ts`):** Sends only untrusted chat text inside a strict classification prompt expecting `{ "allowed": boolean }`. Blocks abusive messages (`HTTP 422`) and fails closed (`HTTP 503`) on timeout/error. Keyword filters are not misrepresented as AI moderation.
+   - **Ball commentary (`commentaryWorker.ts`):** Runs asynchronously off a bounded queue after delivery commit/broadcast. Uses only trusted ball data, validates generated output, and labels fallback text explicitly as `source: "fallback"` (never misrepresented as `"ai"`).
+   - **Ask the Match (`askService.ts` + `matchQa.ts`):** Computes factual statistics deterministically on the backend, passes only minimal verified context, rejects hallucinated numbers/prompt injections, and refuses unsupported questions. Never sends passwords, tokens, or private user records to the AI provider.
+   - **Innings summaries (`inningsSummaryWorker.ts`):** Runs asynchronously when an innings finishes to store a concise recap and **exact 3** grounded highlights (with explicit `source: "ai" | "fallback"`).
+2. **Development assistance:** An AI coding assistant (Antigravity) was used to scaffold, implement, audit, and document the repository incrementally across Phases 1–9 under user direction and review. Automated tests, linting, typechecking, builds, migrations, and benchmarks were actually executed; unverified items (public URL, Redis scaling, Chrome DevTools visual sweep, live DB smoke test after DNS failure) are disclosed explicitly.
 
 ## Docs
 
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — system architecture and conventions
-- [PROJECT_STATUS.md](./PROJECT_STATUS.md) — phase roadmap and mandatory requirements M1–M7
+- [ARCHITECTURE.md](./ARCHITECTURE.md)
+- [PROJECT_STATUS.md](./PROJECT_STATUS.md)
+- [SUBMISSION_CHECKLIST.md](./SUBMISSION_CHECKLIST.md)

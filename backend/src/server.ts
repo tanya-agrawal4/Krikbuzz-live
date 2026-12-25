@@ -7,6 +7,7 @@ import { createAiClient } from './services/aiClient.js';
 import { createAiModerator } from './services/aiModerator.js';
 import { createChatRateLimiter } from './services/chatRateLimiter.js';
 import { createCommentaryWorker } from './services/commentaryWorker.js';
+import { createInningsSummaryWorker } from './services/inningsSummaryWorker.js';
 import { createPrismaMatchStore } from './services/matchStore.js';
 import { createMatchSocketServer } from './ws/matchSocketServer.js';
 
@@ -83,6 +84,13 @@ function startServer(): void {
   });
   commentaryWorker.start();
 
+  const inningsSummaryWorker = createInningsSummaryWorker({
+    aiClient,
+    matchStore,
+    deliveryEvents,
+  });
+  inningsSummaryWorker.start();
+
   const server = http.createServer(app);
   const wsServer = createMatchSocketServer({
     server,
@@ -105,6 +113,7 @@ function startServer(): void {
     console.log(`${signal} received, shutting down gracefully...`);
     simulatorService.stopAll();
     commentaryWorker.stop();
+    inningsSummaryWorker.stop();
     void wsServer.close().finally(() => {
       server.close(async (err) => {
         if (err) {
