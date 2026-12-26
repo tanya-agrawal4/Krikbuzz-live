@@ -97,7 +97,7 @@ Never commit `.env`. Key variables:
 | `SEED_DEMO_FAN_EMAIL` / `_PASSWORD` / `_NAME`   | For `npm run db:seed` | Password min 8 chars; seed refuses empty passwords.                          |
 | `SIMULATOR_ENABLED` / `SIMULATOR_INTERVAL_MS`   | No                    | Defaults to `true` (non-test) and `3000` ms (1 ball every 3 s).              |
 | `AI_PROVIDER`                                   | No                    | `gemini` (default) or `groq`.                                                |
-| `GEMINI_API_KEY` / `GEMINI_MODEL`               | For live Gemini       | Default model `gemini-2.0-flash`.                                            |
+| `GEMINI_API_KEY` / `GEMINI_MODEL`               | For live Gemini       | Default model `gemini-3.5-flash-lite`.                                       |
 | `GROQ_API_KEY` / `GROQ_MODEL`                   | For live Groq         | Default model `llama-3.1-8b-instant`.                                        |
 | `AI_TIMEOUT_MS` / `AI_COMMENTARY_MAX_QUEUE`     | No                    | Defaults `5000` ms and `100` queued tasks.                                   |
 | `CHAT_RATE_LIMIT_WINDOW_MS` / `_MAX`            | No                    | Defaults `10000` ms and `5` messages/user.                                   |

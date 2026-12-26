@@ -437,41 +437,40 @@ function createPrismaTransactionAdapter(tx: PrismaLike): MatchTransaction {
 export function createPrismaMatchStore(prisma: PrismaClient): MatchStore {
   return {
     async ensureDemoMatch() {
-      return prisma.$transaction(async (tx) => {
-        await tx.match.upsert({
-          where: { id: DEMO_MATCH_ID },
-          update: {},
-          create: {
-            ...DEMO_MATCH,
-            status: 'LIVE',
-            currentCycleNumber: 1,
-            lastSequence: 0,
-          },
-        });
-
-        for (const player of DEMO_PLAYERS) {
-          await tx.player.upsert({
-            where: {
-              matchId_teamSide_battingOrder: {
-                matchId: DEMO_MATCH_ID,
-                teamSide: player.teamSide,
-                battingOrder: player.battingOrder,
-              },
-            },
+      return prisma.$transaction(
+        async (tx) => {
+          await tx.match.upsert({
+            where: { id: DEMO_MATCH_ID },
             update: {},
             create: {
-              matchId: DEMO_MATCH_ID,
-              ...player,
+              ...DEMO_MATCH,
+              status: 'LIVE',
+              currentCycleNumber: 1,
+              lastSequence: 0,
             },
           });
-        }
 
-        const snapshot = await loadSnapshot(tx, DEMO_MATCH_ID);
-        if (!snapshot) {
-          throw new Error('Failed to initialize demo match');
-        }
-        return snapshot;
-      });
+          // Batch insert keeps demo roster initialization idempotent in one round trip
+          // instead of 22 sequential upserts over remote database connections.
+          await tx.player.createMany({
+            data: DEMO_PLAYERS.map((player) => ({
+              matchId: DEMO_MATCH_ID,
+              ...player,
+            })),
+            skipDuplicates: true,
+          });
+
+          const snapshot = await loadSnapshot(tx, DEMO_MATCH_ID);
+          if (!snapshot) {
+            throw new Error('Failed to initialize demo match');
+          }
+          return snapshot;
+        },
+        {
+          // Scoped strictly to demo initialization for remote/cold-start DB resilience.
+          timeout: 30_000,
+        },
+      );
     },
 
     async matchExists(matchId) {

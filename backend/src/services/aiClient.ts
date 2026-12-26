@@ -31,7 +31,7 @@ export function createAiClient(options: AiClientOptions): AiClient {
   const {
     provider,
     geminiApiKey,
-    geminiModel = 'gemini-2.0-flash',
+    geminiModel = 'gemini-3.5-flash-lite',
     groqApiKey,
     groqModel = 'llama-3.1-8b-instant',
     timeoutMs = 5000,
@@ -105,6 +105,9 @@ export function createAiClient(options: AiClientOptions): AiClient {
     );
 
     if (!response.ok) {
+      console.warn(
+        `AI request failed: provider=gemini model=${geminiModel} status=${response.status} service="${label}"`,
+      );
       throw aiError(errorCode, `${label} is temporarily unavailable.`);
     }
 
@@ -149,6 +152,9 @@ export function createAiClient(options: AiClientOptions): AiClient {
     );
 
     if (!response.ok) {
+      console.warn(
+        `AI request failed: provider=groq model=${groqModel} status=${response.status} service="${label}"`,
+      );
       throw aiError(errorCode, `${label} is temporarily unavailable.`);
     }
 

@@ -51,7 +51,7 @@ const envSchema = z
       .default(1024 * 1024),
     AI_PROVIDER: z.enum(['gemini', 'groq']).default('gemini'),
     GEMINI_API_KEY: optionalNonEmpty,
-    GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.0-flash'),
+    GEMINI_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
     GROQ_API_KEY: optionalNonEmpty,
     GROQ_MODEL: z.string().trim().min(1).default('llama-3.1-8b-instant'),
     AI_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
