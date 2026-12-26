@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
@@ -80,5 +83,53 @@ describe('parseEnv', () => {
         JWT_SECRET: 'too-short',
       }),
     ).toThrow(/JWT_SECRET/);
+  });
+
+  it('defaults HOST to 0.0.0.0 and allows empty CORS_ORIGIN in single-service production', () => {
+    const env = parseEnv({
+      NODE_ENV: 'production',
+      PORT: '10000',
+      DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/krikbuzz?sslmode=require',
+      JWT_SECRET: 'a-very-strong-production-secret-at-least-32-chars',
+    });
+
+    expect(env.HOST).toBe('0.0.0.0');
+    expect(env.PORT).toBe(10000);
+    expect(env.CORS_ORIGIN).toBe('');
+  });
+});
+
+describe('Single-service static frontend serving', () => {
+  it('serves index.html for SPA routes while keeping /api/* 404 JSON', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'krikbuzz-spa-test-'));
+    try {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), '<!doctype html><title>Krikbuzz</title>');
+      const spaApp = createApp({
+        nodeEnv: 'production',
+        staticDir: tmpDir,
+        logLevel: 'silent',
+      });
+
+      const home = await request(spaApp).get('/');
+      expect(home.status).toBe(200);
+      expect(home.headers['content-type']).toMatch(/text\/html/);
+      expect(home.headers['cache-control']).toBe('no-cache');
+      expect(home.text).toContain('Krikbuzz');
+
+      const clientRoute = await request(spaApp).get('/scorecard');
+      expect(clientRoute.status).toBe(200);
+      expect(clientRoute.text).toContain('Krikbuzz');
+
+      const missingApi = await request(spaApp).get('/api/missing-endpoint');
+      expect(missingApi.status).toBe(404);
+      expect(missingApi.headers['content-type']).toMatch(/application\/json/);
+      expect(missingApi.body.error.code).toBe('NOT_FOUND');
+
+      const health = await request(spaApp).get('/api/health');
+      expect(health.status).toBe(200);
+      expect(health.text).toBe('{"status":"ok"}');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

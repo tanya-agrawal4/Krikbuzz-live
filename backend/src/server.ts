@@ -133,7 +133,9 @@ function startServer(): void {
   });
 
   const { app, simulatorService, deliveryEvents } = createAppWithContext({
+    nodeEnv: env.NODE_ENV,
     corsOrigin: env.CORS_ORIGIN,
+    renderExternalUrl: env.RENDER_EXTERNAL_URL,
     logLevel: env.NODE_ENV === 'test' ? 'silent' : env.LOG_LEVEL,
     jwtSecret: env.JWT_SECRET,
     jwtExpiresIn: env.JWT_EXPIRES_IN,
@@ -182,9 +184,9 @@ function startServer(): void {
   const simulatorEnabled = env.SIMULATOR_ENABLED ?? env.NODE_ENV !== 'test';
   const bootstrapAbort = new AbortController();
 
-  server.listen(env.PORT, () => {
+  server.listen(env.PORT, env.HOST, () => {
     console.log(
-      `Krikbuzz Live backend listening on http://localhost:${env.PORT} (${env.NODE_ENV})`,
+      `Krikbuzz Live server listening on http://${env.HOST}:${env.PORT} (${env.NODE_ENV})`,
     );
     void bootstrapSimulator(
       simulatorEnabled,

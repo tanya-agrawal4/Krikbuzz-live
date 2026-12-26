@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
@@ -40,7 +43,11 @@ export interface AskConfig {
 }
 
 export interface AppOptions {
+  nodeEnv?: string;
   corsOrigin?: string;
+  renderExternalUrl?: string;
+  trustProxy?: boolean | number;
+  staticDir?: string;
   logLevel?: string;
   jwtSecret?: string;
   jwtExpiresIn?: string;
@@ -70,9 +77,23 @@ export interface AppContext {
   aiClient: AiClient;
 }
 
+const DEFAULT_STATIC_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../frontend/dist',
+);
+
 export function createAppWithContext(options: AppOptions = {}): AppContext {
   const app = express();
-  const allowedOrigins = parseCorsOrigins(options.corsOrigin ?? 'http://localhost:5173');
+  const nodeEnv = options.nodeEnv ?? process.env.NODE_ENV ?? 'development';
+  const isProduction = nodeEnv === 'production';
+
+  const configuredOrigins = parseCorsOrigins(
+    options.corsOrigin ?? (isProduction ? '' : 'http://localhost:5173'),
+  );
+  const renderOrigin = options.renderExternalUrl?.trim() || process.env.RENDER_EXTERNAL_URL?.trim();
+  const allowedOrigins = Array.from(
+    new Set([...configuredOrigins, ...(renderOrigin ? [renderOrigin] : [])]),
+  );
   const logLevel = options.logLevel ?? 'info';
 
   const userStore = options.userStore ?? createPrismaUserStore(getPrismaClient());
@@ -154,7 +175,29 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
   });
 
   app.disable('x-powered-by');
-  app.use(helmet());
+  if (options.trustProxy !== undefined) {
+    app.set('trust proxy', options.trustProxy);
+  } else if (isProduction) {
+    // Behind Render's HTTPS reverse proxy, trust the first hop for req.ip and rate limiting.
+    app.set('trust proxy', 1);
+  }
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:'],
+          connectSrc: ["'self'", 'ws:', 'wss:', ...allowedOrigins],
+          manifestSrc: ["'self'"],
+          workerSrc: ["'self'"],
+          // Relative URLs + wss:// work automatically over HTTPS on Render without breaking local HTTP prod tests.
+          upgradeInsecureRequests: null,
+        },
+      },
+    }),
+  );
   app.use(
     cors({
       origin(origin, callback) {
@@ -183,6 +226,47 @@ export function createAppWithContext(options: AppOptions = {}): AppContext {
       loginLimiter,
     }),
   );
+
+  // Unknown API routes must always return JSON 404 rather than the SPA shell.
+  app.use('/api', notFoundHandler);
+
+  const staticDir = options.staticDir ?? DEFAULT_STATIC_DIR;
+  const indexHtmlPath = path.join(staticDir, 'index.html');
+  const hasFrontendBuild = fs.existsSync(indexHtmlPath);
+
+  if (hasFrontendBuild) {
+    app.use(
+      express.static(staticDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (base === 'index.html' || base === 'sw.js' || base === 'manifest.webmanifest') {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+
+    // Express 5-safe SPA fallback (avoids '*' wildcard incompatibility in path-to-regexp v8).
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      if (req.path === '/ws' || req.path.startsWith('/ws/')) {
+        next();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(indexHtmlPath, (err) => {
+        if (err) {
+          next(err);
+        }
+      });
+    });
+  }
 
   app.use(notFoundHandler);
   app.use(errorHandler);

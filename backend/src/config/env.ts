@@ -18,8 +18,13 @@ const postgresUrlSchema = z
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    HOST: z.string().trim().min(1).default('0.0.0.0'),
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
-    CORS_ORIGIN: z.string().trim().min(1).default('http://localhost:5173'),
+    CORS_ORIGIN: z.preprocess(
+      (value) => (typeof value === 'string' ? value.trim() : value),
+      z.string().optional().default(''),
+    ),
+    RENDER_EXTERNAL_URL: optionalNonEmpty,
     LOG_LEVEL: z.enum(['silent', 'error', 'warn', 'info', 'debug']).default('info'),
     DATABASE_URL: z.preprocess(
       (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
